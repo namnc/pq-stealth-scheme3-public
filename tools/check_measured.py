@@ -141,7 +141,7 @@ def _not_gas() -> set[int]:
     out.add(
         2 * derive_sizes.SCALAR
         + 2 * derive_sizes.SEC1_COMPRESSED
-        + derive_sizes.CT_MLKEM768
+        + derive_sizes.CT
         + derive_sizes.EK
     )
     return out

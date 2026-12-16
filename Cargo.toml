@@ -12,7 +12,7 @@
 #                 SEC1 `0x05` compact-tag hazard -- stated in §2.2 -- is a property of THIS
 #                 stack; a different curve library would not reproduce the defect it warns
 #                 about.
-#   * `ml-kem`    ML-KEM-768. §1 requires seed-form keygen (`KeyGen_internal`), and the
+#   * `ml-kem`    ML-KEM-1024 for Scheme 3. §1 requires seed-form keygen (`KeyGen_internal`), and the
 #                 vectors and this implementation's reproducible fixtures need
 #                 `Encaps_internal`, so a library exposing only `Encaps`/`KeyGen` would not do.
 #   * `sha2`      SHA-256, for the offset, the view tag and the payment secret.

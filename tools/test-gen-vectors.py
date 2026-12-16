@@ -38,18 +38,15 @@ def case(name: str, got, want) -> None:
         FAILED.append(name)
 
 
-def tree(plan: str, tier1: dict | None = "keep") -> Path:
-    """A synthetic root. `tier1=None` omits ACVP."""
+def tree(plan: str, with_acvp: bool = True) -> Path:
+    """A synthetic root. `with_acvp=False` omits ACVP."""
     tmp = Path(tempfile.mkdtemp())
-    (tmp / "vectors" / "tier1").mkdir(parents=True)
-    (tmp / "vectors" / "PLAN.md").write_text(plan, encoding="utf-8")
-    if tier1 == "keep":
-        real = ROOT / "vectors/tier1/ml-kem-768-acvp.json"
-        (tmp / "vectors/tier1/ml-kem-768-acvp.json").write_text(
-            real.read_text(encoding="utf-8"), encoding="utf-8")
-    elif tier1 is not None:
-        (tmp / "vectors/tier1/ml-kem-768-acvp.json").write_text(
-            json.dumps(tier1), encoding="utf-8")
+    (tmp / "vectors").mkdir()
+    (tmp / "vectors/PLAN.md").write_text(plan, encoding="utf-8")
+    if with_acvp:
+        acvp = tmp / "crates/kem/tests/acvp"
+        acvp.parent.mkdir(parents=True)
+        acvp.symlink_to(ROOT / "crates/kem/tests/acvp", target_is_directory=True)
     return tmp
 
 
@@ -216,7 +213,7 @@ def main() -> int:
     case("and the files are ordered by name", list(man["files"]), sorted(man["files"]))
 
     print("\nthe vendored NIST file is required, never substituted")
-    rc, out = run(tree(plan_of(**{"1": ["V1-01"], "2": []}), tier1=None))
+    rc, out = run(tree(plan_of(**{"1": ["V1-01"], "2": []}), with_acvp=False))
     case("a missing tier-1 file exits 2", rc, 2)
     case("and says tier 1 is NIST's", "does not compute it" in out, True)
 
@@ -224,37 +221,43 @@ def main() -> int:
     root = tree(plan_of(**{"1": [], "2": ["V3-03", "V3-06a", "V3-08", "V3-14", "V3-17",
                                          "V3-18", "V3-19"]}))
     run(root)
-    acvp = json.loads((root / "vectors/tier1/ml-kem-768-acvp.json").read_text())
-    known = {x["ek"] for x in acvp["keygen"]}
+    acvp = {}
+    for mode in ("keyGen", "encapDecap"):
+        doc = json.loads((root / f"crates/kem/tests/acvp/{mode}.json").read_bytes())
+        for group in doc["testGroups"]:
+            if group["parameterSet"] == "ML-KEM-1024":
+                acvp.setdefault(group.get("function", mode), []).extend(group["tests"])
+    known = {x["ek"] for x in acvp["keyGen"]}
     known |= {x[k] for x in acvp["encapsulation"] for k in ("ek", "m", "c", "k")}
     known |= {x[k] for x in acvp["decapsulation"] for k in ("c", "k")}
-    # FIPS 203's expanded dk carries ek at [1152:2336]; V3-14 and V3-17 take it from there.
-    known |= {x["dk"][2 * 1152:2 * 2336] for x in acvp["decapsulation"]}
-    known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
+    # FIPS 203's expanded dk carries ek at [1536:3104]; V3-14 and V3-17 take it from there.
+    known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
+    known |= {x["ek"] for x in acvp["encapsulationKeyCheck"]}
+    known = {value.lower() for value in known}
     body = json.loads((root / "vectors/section-2.json").read_text())["vectors"]
     # V3-14 must reach the tag check rather than skip on the old 33-byte wire shape.
     v14 = body["V3-14"]
     ann14 = v14["given"]["announcement"]
     field14 = bytes.fromhex(ann14["ephemeralPubKey"])
-    case("V3-14 uses Section 3's 1121-byte ephemeralPubKey", len(field14), 1121)
+    case("V3-14 uses Section 3's 1601-byte ephemeralPubKey", len(field14), 1601)
     dc14 = next(x for x in acvp["decapsulation"]
                 if x["tcId"] == v14["given"]["acvp_decapsulation_tcId"])
-    case("V3-14 carries its ACVP ciphertext after epk", field14[33:].hex(), dc14["c"])
+    case("V3-14 carries its ACVP ciphertext after epk", field14[33:].hex(), dc14["c"].lower())
     case("V3-14 carries a one-byte metadata tag",
          len(bytes.fromhex(ann14["metadata"])), 1)
     case("V3-14 supplies the announced address",
          len(bytes.fromhex(ann14["stealthAddress"])), 20)
-    # Any 1088- or 1184-byte hex string in the output must be one NIST published, and so must
-    # the ct in a 1121-byte ephemeralPubKey and the ek in a 1250-byte meta-address. A
+    # Any 1568-byte hex string in the output must be one NIST published, and so must
+    # the ct in a 1601-byte ephemeralPubKey and the ek in a 1634-byte meta-address. A
     # synthesised ciphertext is the one artifact this generator must never produce. Each
     # yield is the places the value may sit: V3-08's wrong ordering puts ct first.
     def long_hex(o):
         if isinstance(o, str) and all(c in "0123456789abcdef" for c in o):
-            if len(o) in (2176, 2368):
+            if len(o) == 2 * 1568:
                 yield (o,)
-            elif len(o) == 2 * 1121:
-                yield (o[2 * 33:], o[:2 * 1088])
-            elif len(o) == 2 * 1250:
+            elif len(o) == 2 * 1601:
+                yield (o[2 * 33:], o[:2 * 1568])
+            elif len(o) == 2 * 1634:
                 yield (o[2 * 66:],)
         elif isinstance(o, dict):
             for x in o.values():
@@ -274,7 +277,7 @@ def main() -> int:
     case("--check on a freshly generated tree passes", rc, 0)
     case("and says so", "matches a fresh generation" in out, True)
     # Compared before against after rather than against a literal list: the temp tree also
-    # holds PLAN.md and tier1/, and a literal expectation would be asserting the fixture's
+    # holds PLAN.md and the ACVP inputs, and a literal expectation would be asserting the fixture's
     # shape instead of the tool's behaviour.
     before = sorted(str(q.relative_to(root)) for q in root.rglob("*"))
     run(root, "--check")

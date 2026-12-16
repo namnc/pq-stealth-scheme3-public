@@ -8,8 +8,7 @@ failure, and 2 on a usage error.
 WHY THIS FILE EXISTS AND WHAT IT MUST NOT DO. This generator comes ahead of any
 cryptography, deliberately, for one reason: a fixture derived from the
 code it validates tests self-consistency and nothing else. So it imports `tools/vecprim.py`
--- arithmetic written from the standards -- and the vendored NIST ACVP file, and nothing from
-`crates/`.
+-- arithmetic written from the standards -- and the NIST ACVP data in `crates/kem/tests/acvp/`.
 
 **The row list is read off `vectors/PLAN.md`.** It is not written here. A generator with its own
 list of ids can emit a set that disagrees with the plan and report success, and the plan is what
@@ -38,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vecprim as vp  # noqa: E402
 
 PLAN = Path("vectors/PLAN.md")
-TIER1 = Path("vectors/tier1/ml-kem-768-acvp.json")
+ACVP = Path("crates/kem/tests/acvp")
+PROJECTIONS = ("keyGen.json", "encapDecap.json")
 
 # The plan groups this generator builds, in emission order. Every invocation builds all of
 # them: there is no partial run, which is what lets the manifest be REPLACED rather than
@@ -132,7 +132,23 @@ def not_a_fixture(cell: str) -> bool:
 
 
 def tier1(root: Path) -> dict:
-    return json.loads((root / TIER1).read_text(encoding="utf-8"))
+    """Read ML-KEM-1024 directly from the same NIST files as pqsa-kem."""
+    sources = {}
+    cases = {"sources": sources}
+    for filename in PROJECTIONS:
+        data = (root / ACVP / filename).read_bytes()
+        sources[(ACVP / filename).as_posix()] = hashlib.sha256(data).hexdigest()
+        doc = json.loads(data)
+        for group in doc["testGroups"]:
+            if group["parameterSet"] == "ML-KEM-1024":
+                operation = group.get("function", doc["mode"])
+                rows = cases.setdefault(operation, {})
+                for case in group["tests"]:
+                    tc_id = case["tcId"]
+                    if tc_id in rows:
+                        raise ValueError(f"duplicate ML-KEM-1024 {operation} tcId {tc_id}")
+                    rows[tc_id] = case
+    return cases
 
 
 def hx(b: bytes) -> str:
@@ -221,9 +237,20 @@ def group_1() -> dict[str, dict]:
         },
     }
     return v
+
+
+def expanded_ek(case: dict) -> bytes:
+    """Check the FIPS 203 expanded key layout for V3-14 and V3-17."""
+    dk = bytes.fromhex(case["dk"])
+    ek = bytes.fromhex(case["ek"])
+    assert len(dk) == 3168 and dk[1536:3104] == ek, "wrong embedded ek"
+    assert hashlib.sha3_256(ek).digest() == dk[3104:3136], "wrong H(ek)"
+    return ek
+
+
 def group_2(t1: dict) -> dict[str, dict]:
     v: dict[str, dict] = {}
-    en = t1["encapsulation"][0]
+    en = t1["encapsulation"][51]
     ek = bytes.fromhex(en["ek"])
     ct = bytes.fromhex(en["c"])
     ss_pq = bytes.fromhex(en["k"])
@@ -241,9 +268,9 @@ def group_2(t1: dict) -> dict[str, dict]:
 
     # V3-09's recipient, built first so the rows before V3-09 can state their inputs in full
     # rather than point at it: spending 0x11.., viewing 0x33.., and the (d, z) of ACVP keygen
-    # tcId 26, so its ek is NIST's.
+    # tcId 51, so its ek is NIST's.
     spending_seed = bytes([0x11]) * 32
-    kg = t1["keygen"][0]
+    kg = t1["keyGen"][51]
     kem_seed = bytes.fromhex(kg["d"]) + bytes.fromhex(kg["z"])
     v_ec_seed = bytes([0x33]) * 32
     assert vp.encode_compressed(vp.mul(int.from_bytes(v_ec_seed, "big"))) == viewing_pk_ec
@@ -288,7 +315,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                    "wrong": {"note": "rejecting valid keygens -- the positive control, "
                                      "without which V3-02 passes on an implementation that "
                                      "rejects everything"}}
-    v["V3-03"] = {"claim": "meta is 1250 B and both points are validated",
+    v["V3-03"] = {"claim": "meta is 1634 B and both points are validated",
                   "given": {"spending_pk": hx(vp.encode_compressed(
                       vp.mul(int.from_bytes(spending_seed, 'big')))),
                       "viewing_pk_ec_compact_0x05": hx(b"\x05" + viewing_pk_ec[1:]),
@@ -331,7 +358,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                                       "ek": hx(ek)},
                             "esk": f"{esk:064x}",
                             "acvp_encapsulation_tcId": en["tcId"],
-                            "m": en["m"],
+                            "m": en["m"].lower(),
                             "parts_are": f"epk = esk*G and ss_ec = ECDH(esk, viewing_pk_ec).x "
                                          f"as in V3-04, viewing_pk_ec being V3-09's; ek, ct and "
                                          f"ss_pq are ACVP encapsulation tcId {en['tcId']}, "
@@ -343,11 +370,11 @@ def group_2(t1: dict) -> dict[str, dict]:
                               "The historical three-field form ss_ec || ss_pq || epk is the "
                               "likeliest omission",
                   }}
-    ct2 = bytes.fromhex(t1["encapsulation"][1]["c"])
+    ct2 = bytes.fromhex(t1["encapsulation"][52]["c"])
     v["V3-06a"] = {"claim": "ct is bound in",
                    "given": {"ct_a": hx(ct), "ct_b": hx(ct2),
                              "ct_b_is": f"the c of ACVP encapsulation tcId "
-                                        f"{t1['encapsulation'][1]['tcId']}",
+                                        f"{t1['encapsulation'][52]['tcId']}",
                              "everything_else": "V3-06's parts"},
                    "expect": {"ss_a": hx(ss),
                               "ss_b": hx(hashlib.sha3_256(
@@ -438,7 +465,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                   "expect": {"meta_address": hx(meta), "meta_address_bytes": len(meta),
                              "spending_pk": hx(spending_pk),
                              "viewing_pk_ec": hx(viewing_pk_ec),
-                             "ek_at": "meta_address[66:1250]",
+                             "ek_at": "meta_address[66:1634]",
                              "tracking": hx(delegated), "tracking_bytes": len(delegated),
                              "master": hx(spending_seed)},
                   "wrong": {"note": "calling the KEM's randomness-taking keygen and ignoring "
@@ -471,16 +498,16 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "anyone. n - 1 is the positive control -- an off-by-one "
                                     "in the bound rejects a legitimate seed"}}
 
-    v["V3-11"] = {"claim": "decoding MUST reject a meta-address length other than 1250",
-                  "given": {"lengths": [1249, 1250, 1251],
-                            "meta_addresses": {"1249": hx(meta[:-1]), "1250": hx(meta),
-                                               "1251": hx(meta + b"\x00")},
+    v["V3-11"] = {"claim": "decoding MUST reject a meta-address length other than 1634",
+                  "given": {"lengths": [1633, 1634, 1635],
+                            "meta_addresses": {"1633": hx(meta[:-1]), "1634": hx(meta),
+                                               "1635": hx(meta + b"\x00")},
                             "meta_addresses_are": "V3-09's meta-address without its last "
                                                   "byte, as it is, and with 0x00 appended"},
                   "expect": {"outcome": "error, accepted, error"},
                   "wrong": {"note": "slicing [0:33], [33:66], [66:] with no length check. "
-                                    "1251 then decodes with a trailing byte ignored and 1249 "
-                                    "yields a 1183-byte ek that the KEM rejects much later, "
+                                    "1635 then decodes with a trailing byte ignored and 1633 "
+                                    "yields a 1567-byte ek that the KEM rejects much later, "
                                     "so the failure surfaces at the first payment rather "
                                     "than at decode"}}
 
@@ -528,15 +555,13 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "derives another; the payment is not lost to an error, "
                                     "it is lost to a chain address nobody holds a key for"}}
 
-    dc = next(c for c in t1["decapsulation"] if c["reason"] == "modified ciphertext")
-    dk_88 = bytes.fromhex(dc["dk"])
-    ek_88 = dk_88[1152:2336]
-    assert hashlib.sha3_256(ek_88).digest() == dk_88[2336:2368], \
-        "ek is not embedded in this dk where FIPS 203 puts it"
+    dc = t1["decapsulation"][97]
+    assert dc["reason"] == "modified ciphertext"
+    ek_foreign = expanded_ek(dc)
     ct_foreign = bytes.fromhex(dc["c"])
-    ss_pq_88 = bytes.fromhex(dc["k"])
+    ss_pq_foreign = bytes.fromhex(dc["k"])
     ss_foreign = hashlib.sha3_256(
-        DS_HYBRID + ss_ec + ss_pq_88 + epk + ct_foreign + viewing_pk_ec + ek_88).digest()
+        DS_HYBRID + ss_ec + ss_pq_foreign + epk + ct_foreign + viewing_pk_ec + ek_foreign).digest()
     derived_tag = vp.view_tag(ss_foreign)
     announced_tag = bytes([derived_tag[0] ^ 0x01])
     # Use the correct address so only the wrong tag causes rejection.
@@ -547,9 +572,9 @@ def group_2(t1: dict) -> dict[str, dict]:
                   "given": {"acvp_decapsulation_tcId": dc["tcId"],
                             "acvp_reason": dc["reason"],
                             "dk": ACVP_DK.format(tc=dc["tcId"]),
-                            "ek": hx(ek_88),
-                            "ek_source": "dk[1152:2336] per FIPS 203's expanded key layout, "
-                                         "checked against the H(ek) at dk[2336:2368]",
+                            "ek": hx(ek_foreign),
+                            "ek_source": "dk[1536:3104] per FIPS 203's expanded key layout, "
+                                         "checked against the H(ek) at dk[3104:3136]",
                             "viewing_ec": hx(v_ec_seed),
                             "viewing_pk_ec": hx(viewing_pk_ec),
                             "spending_pk": hx(spending_pk),
@@ -559,7 +584,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                                              "metadata": hx(announced_tag)}},
                   "expect": {"decapsulation": "returns 32 bytes and does NOT fail",
                              "ss_ec": hx(ss_ec),
-                             "ss_pq": hx(ss_pq_88),
+                             "ss_pq": hx(ss_pq_foreign),
                              "ss": hx(ss_foreign),
                              "derived_view_tag": hx(derived_tag),
                              "outcome": "skip",
@@ -576,22 +601,22 @@ def group_2(t1: dict) -> dict[str, dict]:
 
     v["V3-15"] = {"claim": "a malformed announcement is a skip at the entry point, not an "
                            "error",
-                  "given": {"ephemeralPubKey_lengths": [33, 1120, 1121, 1122],
+                  "given": {"ephemeralPubKey_lengths": [33, 1600, 1601, 1602],
                             "metadata_lengths": [0, 1, 57],
                             "ephemeralPubKeys": {str(n): hx(resized(epk + ct, n))
-                                                 for n in (33, 1120, 1121, 1122)},
+                                                 for n in (33, 1600, 1601, 1602)},
                             "metadatas": {str(n): hx(resized(tag, n)) for n in (0, 1, 57)},
                             "fields_are": "V3-08's ephemeralPubKey and metadata, cut to each "
                                           "length or padded to it with 0x11 bytes"},
-                  "expect": {"outcome": "skip unless ephemeralPubKey is 1121 bytes and "
-                                        "metadata is at least 1 byte; 1121 / 1 and "
-                                        "1121 / 57 are processed"},
+                  "expect": {"outcome": "skip unless ephemeralPubKey is 1601 bytes and "
+                                        "metadata is at least 1 byte; 1601 / 1 and "
+                                        "1601 / 57 are processed"},
                   "wrong": {"note": "raising, or propagating a library exception. Anyone can "
                                     "call announce() with any bytes, so a scanner that errors "
                                     "on shape stops at the first announcement an attacker "
                                     "publishes -- and it costs the attacker one transaction. "
-                                    "33 is the superseded epk-only field. 1121 / 1 and "
-                                    "1121 / 57 are the positive controls"}}
+                                    "33 is the superseded epk-only field. 1601 / 1 and "
+                                    "1601 / 57 are the positive controls"}}
 
     # ----------------------------------------------------------------------------------
     # V3-16..V3-19 -- requirements that had no fixture. V3-16 derives the stealth key pair
@@ -638,11 +663,9 @@ def group_2(t1: dict) -> dict[str, dict]:
                               "the sum passes n, and reducing it mod 2^256 instead of mod n "
                               "gives the key of a different address"}}
 
-    dv = next(c for c in t1["decapsulation"] if c["reason"] == "valid decapsulation")
-    dk_v = bytes.fromhex(dv["dk"])
-    ek_v = dk_v[1152:2336]
-    assert hashlib.sha3_256(ek_v).digest() == dk_v[2336:2368], \
-        "ek is not embedded in this dk where FIPS 203 puts it"
+    dv = t1["decapsulation"][96]
+    assert dv["reason"] == "valid decapsulation"
+    ek_v = expanded_ek(dv)
     ct_v = bytes.fromhex(dv["c"])
     ss_pq_v = bytes.fromhex(dv["k"])
     ss_v = hashlib.sha3_256(
@@ -660,8 +683,8 @@ def group_2(t1: dict) -> dict[str, dict]:
                             "acvp_reason": dv["reason"],
                             "dk": ACVP_DK.format(tc=dv["tcId"]),
                             "ek": hx(ek_v),
-                            "ek_source": "dk[1152:2336] per FIPS 203's expanded key layout, "
-                                         "checked against the H(ek) at dk[2336:2368]",
+                            "ek_source": "dk[1536:3104] per FIPS 203's expanded key layout, "
+                                         "checked against the H(ek) at dk[3104:3136]",
                             "viewing_ec": hx(v_ec_seed),
                             "viewing_pk_ec": hx(viewing_pk_ec),
                             "spending_pk": hx(spending_pk),
@@ -700,7 +723,7 @@ def group_2(t1: dict) -> dict[str, dict]:
         raise AssertionError(f"V3-18's {name} decodes")
     # x = 1 is on the curve, so a decoder that reduces x mod p accepts x = p + 1 as that point.
     vp.decode_compressed(b"\x02" + (1).to_bytes(32, "big"))
-    v["V3-18"] = {"claim": "a 1121-byte ephemeralPubKey whose epk is not a valid compressed "
+    v["V3-18"] = {"claim": "a 1601-byte ephemeralPubKey whose epk is not a valid compressed "
                            "point is a skip, not an error",
                   "given": {"ephemeralPubKeys": {name: hx(b + ct)
                                                  for name, b in bad_epks.items()},
@@ -719,12 +742,12 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "reads x = p + 1 as the point with x = 1, gives one point "
                                     "several encodings"}}
 
-    checks = t1["encapsulation_key_check"]
-    for c in checks:
+    checks = t1["encapsulationKeyCheck"]
+    for c in checks.values():
         assert (vp.ek_out_of_range(bytes.fromhex(c["ek"])) is None) == c["testPassed"], \
             f"FIPS 203 Section 7.2 here disagrees with NIST on tcId {c['tcId']}"
-    ek_bad_case = next(c for c in checks if not c["testPassed"])
-    ek_good_case = next(c for c in checks if c["testPassed"])
+    ek_bad_case, ek_good_case = checks[156], checks[158]
+    assert not ek_bad_case["testPassed"] and ek_good_case["testPassed"]
     ek_bad = bytes.fromhex(ek_bad_case["ek"])
     bad_index, bad_value = vp.ek_out_of_range(ek_bad)
     v["V3-19"] = {"claim": "an ek that fails FIPS 203's encapsulation key check is an error, "
@@ -800,10 +823,12 @@ def main(argv: list[str]) -> int:
     if not (root / PLAN).is_file():
         print(f"usage error: no plan at {root / PLAN}", file=sys.stderr)
         return 2
-    if not (root / TIER1).is_file():
-        print(f"usage error: no vendored ACVP file at {root / TIER1}. Tier 1 is NIST's and "
-              f"this generator does not compute it.", file=sys.stderr)
-        return 2
+    for filename in PROJECTIONS:
+        path = root / ACVP / filename
+        if not path.is_file():
+            print(f"usage error: no vendored ACVP file at {path}. Tier 1 is NIST's and "
+                  "this generator does not compute it.", file=sys.stderr)
+            return 2
 
     rows = plan_rows(root)
     plan_groups = set(rows)
@@ -835,10 +860,10 @@ def main(argv: list[str]) -> int:
     # an absent optional implementation does not reduce generator coverage.
     if vp.have_kem():
         disagreements = vp.acvp_selftest(t1)
-        checks = (len(t1.get("keygen", []))
-                  + 2 * len(t1.get("encapsulation", []))
-                  + len(t1.get("decapsulation", [])))
-        rejections = sum(1 for c in t1.get("decapsulation", [])
+        checks = (len(t1["keyGen"])
+                  + 2 * len(t1["encapsulation"])
+                  + len(t1["decapsulation"]))
+        rejections = sum(1 for c in t1["decapsulation"].values()
                          if c.get("reason") == "modified ciphertext")
         print(f"ML-KEM: kyber-py, acceptance test against the vendored NIST ACVP file -- "
               f"{checks - len(disagreements)} matched, {len(disagreements)} differed "

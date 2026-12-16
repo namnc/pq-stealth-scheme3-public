@@ -1,4 +1,4 @@
-//! schemeId 3 (ECDH + ML-KEM), one announcement per payment.
+//! schemeId 3 (ECDH + ML-KEM-1024), one announcement per payment.
 //!
 //! The scheme is specified in §2; §1 gives the offset and view-tag derivation it shares with
 //! anything else built on ERC-5564. Spending is secp256k1 ECDSA. What the hybrid does and
@@ -32,7 +32,7 @@ use pqsa_core::{
     reject_if_spending_key_is_delegated,
 };
 use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem768};
+use pqsa_kem::{Kem, MlKem1024};
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
@@ -47,8 +47,8 @@ const DS_OFFSET: &[u8] = b"pq-stealth/offset/v1";
 /// View-tag domain separator. Separate digest from the offset (V1-07).
 const DS_VIEWTAG: &[u8] = b"pq-stealth/view-tag/v1";
 
-/// `ephemeralPubKey` length: `epk` (33) then `ct` (1 088). §3.
-pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem768::CT_BYTES;
+/// `ephemeralPubKey` length: `epk` (33) then `ct` (1 568). §3.
+pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem1024::CT_BYTES;
 
 /// schemeId 3: payment secret combines ECDH and KEM secrets. §2.
 pub struct SchemeId3;
@@ -62,7 +62,7 @@ pub struct MetaAddress {
     /// ECDH viewing point. Always `Some` here; the `Option` is vestigial (see the note
     /// on `Tracking::viewing_ec_seed`).
     pub viewing_ec: CompressedPoint,
-    /// ML-KEM-768 encapsulation key, 1 184 bytes.
+    /// ML-KEM-1024 encapsulation key, 1 568 bytes.
     ek: Vec<u8>,
 }
 
@@ -72,13 +72,13 @@ impl MetaAddress {
     ///
     /// # Errors
     ///
-    /// [`Error::Malformed`] if `ek` is not [`MlKem768::EK_BYTES`] bytes.
+    /// [`Error::Malformed`] if `ek` is not [`MlKem1024::EK_BYTES`] bytes.
     pub fn new(
         spending: CompressedPoint,
         viewing_ec: CompressedPoint,
         ek: Vec<u8>,
     ) -> Result<Self, Error> {
-        if ek.len() != MlKem768::EK_BYTES {
+        if ek.len() != MlKem1024::EK_BYTES {
             return Err(Error::Malformed);
         }
         Ok(Self {
@@ -88,7 +88,7 @@ impl MetaAddress {
         })
     }
 
-    /// ML-KEM-768 encapsulation-key bytes.
+    /// ML-KEM-1024 encapsulation-key bytes.
     ///
     /// ```compile_fail
     /// # use pqsa_per_payment::MetaAddress;
@@ -111,7 +111,7 @@ pub struct Master {
     /// does not ship in this tree; collapsing it removes a `Malformed` path that nothing
     /// can now reach, and is a change to the public type rather than a trim.
     pub viewing_ec_seed: Option<Zeroizing<Bytes32>>,
-    /// ML-KEM `(d, z)` seed (64 bytes). Not the 2400-byte expanded key.
+    /// ML-KEM `(d, z)` seed (64 bytes). Not the 3168-byte expanded key.
     pub kem_seed: Zeroizing<Vec<u8>>,
 }
 
@@ -152,7 +152,7 @@ pub struct Scanner {
 /// [`Error::Malformed`] if `kem_seed` has the wrong length;
 /// [`Error::TrackingKeyMismatch`] if the recomputed key differs from `registered`.
 pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error> {
-    let (ek, _) = MlKem768::keygen(kem_seed)?;
+    let (ek, _) = MlKem1024::keygen(kem_seed)?;
     if ek.as_slice() != registered {
         return Err(Error::TrackingKeyMismatch);
     }
@@ -164,7 +164,7 @@ pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error>
 pub struct Announcement {
     /// Required sender ephemeral point.
     pub epk: CompressedPoint,
-    /// ML-KEM ciphertext, 1 088 bytes.
+    /// ML-KEM ciphertext, 1 568 bytes.
     ct: Vec<u8>,
     /// `metadata[0]`. Compared in full.
     pub view_tag: [u8; VIEW_TAG_BYTES],
@@ -178,14 +178,14 @@ impl Announcement {
     ///
     /// # Errors
     ///
-    /// [`Error::Malformed`] if `ct` is not [`MlKem768::CT_BYTES`] bytes.
+    /// [`Error::Malformed`] if `ct` is not [`MlKem1024::CT_BYTES`] bytes.
     pub fn new(
         epk: CompressedPoint,
         ct: Vec<u8>,
         view_tag: [u8; VIEW_TAG_BYTES],
         stealth_address: [u8; 20],
     ) -> Result<Self, Error> {
-        if ct.len() != MlKem768::CT_BYTES {
+        if ct.len() != MlKem1024::CT_BYTES {
             return Err(Error::Malformed);
         }
         Ok(Self {
@@ -196,7 +196,7 @@ impl Announcement {
         })
     }
 
-    /// ML-KEM-768 ciphertext bytes.
+    /// ML-KEM-1024 ciphertext bytes.
     ///
     /// ```compile_fail
     /// # use pqsa_per_payment::Announcement;
@@ -280,7 +280,7 @@ pub fn combine_secrets(
     viewing_pk_ec: &CompressedPoint,
     ek: &[u8],
 ) -> Result<Zeroizing<Bytes32>, Error> {
-    if ct.len() != MlKem768::CT_BYTES || ek.len() != MlKem768::EK_BYTES {
+    if ct.len() != MlKem1024::CT_BYTES || ek.len() != MlKem1024::EK_BYTES {
         return Err(Error::Malformed);
     }
     let mut h = Sha3_256::new();
@@ -332,7 +332,7 @@ fn add_points(spending: &CompressedPoint, offset: &Bytes32) -> Option<Compressed
 }
 
 /// `epk` and `ct` from an `ephemeralPubKey`, or `None` for any shape §2.7 makes a skip:
-/// a length other than 1 121, or an `epk` that is not a valid compressed point.
+/// a length other than 1 601, or an `epk` that is not a valid compressed point.
 fn parse_ephemeral_pub_key(field: &[u8]) -> Option<(CompressedPoint, &[u8])> {
     if field.len() != EPHEMERAL_PUB_KEY_BYTES {
         return None;
@@ -348,7 +348,7 @@ fn payment_secret(
     ct: &[u8],
 ) -> Option<Zeroizing<Bytes32>> {
     let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, epk).ok()?;
-    let ss_pq = MlKem768::decapsulate(&scanner.kem_seed, ct).ok()?;
+    let ss_pq = MlKem1024::decapsulate(&scanner.kem_seed, ct).ok()?;
     combine_secrets(
         DS_HYBRID,
         &ss_ec,
@@ -422,7 +422,7 @@ impl StealthScheme for SchemeId3 {
         reject_if_spending_key_is_delegated(spending_seed, &seed[32..])?;
         let spending = pqsa_ec::public_point(spending_seed)?;
         let viewing_ec = pqsa_ec::public_point(viewing_ec_seed)?;
-        let (ek, dk_seed) = MlKem768::keygen(&seed[64..])?;
+        let (ek, dk_seed) = MlKem1024::keygen(&seed[64..])?;
         Ok((
             MetaAddress::new(spending, viewing_ec, ek)?,
             Master {
@@ -448,7 +448,7 @@ impl StealthScheme for SchemeId3 {
                 Err(Error::NoValidScalar) => continue,
                 Err(other) => return Err(other),
             };
-            match finish_announcement(meta, &esk, epk, MlKem768::encapsulate_random) {
+            match finish_announcement(meta, &esk, epk, MlKem1024::encapsulate_random) {
                 Err(Error::SeedRejected) => continue,
                 other => return other,
             }
@@ -468,7 +468,7 @@ impl StealthScheme for SchemeId3 {
             Error::NoValidScalar => Error::SeedRejected,
             other => other,
         })?;
-        finish_announcement(meta, esk, epk, |ek| MlKem768::encapsulate(ek, &seed[32..]))
+        finish_announcement(meta, esk, epk, |ek| MlKem1024::encapsulate(ek, &seed[32..]))
     }
 
     /// ECDH + decaps + combiner. `epk` and `ct` are fresh per announcement. The long-term
@@ -514,7 +514,7 @@ impl StealthScheme for SchemeId3 {
     }
 
     fn meta_from_bytes(bytes: &[u8]) -> Option<MetaAddress> {
-        if bytes.len() != 66 + MlKem768::EK_BYTES {
+        if bytes.len() != 66 + MlKem1024::EK_BYTES {
             return None;
         }
         MetaAddress::new(
@@ -612,10 +612,10 @@ mod spec_vectors;
 mod tests {
     use super::*;
 
-    /// Spending scalar followed by the ACVP `(d, z)` KEM seed.
+    /// Spending scalar followed by the ML-KEM-1024 seed from NIST keyGen tcId 51.
     const SPENDING_AND_KEM_SEED: &str = "1111111111111111111111111111111111111111111111111111111111111111\
-         e582b7d75e6c80b05ae392a1fc9f7153b12390fd99930368cc67a768baebc8a0\
-         1cdacb8740c0b87c4a379575f187b367cbfa3b300bf591b109f79816e9cbe8f0";
+         7c8871d318c2c067887104c7e51c86d10f91ce1ebbfdc1c05584468e878d1114\
+         ef0634e59c78932b723a17fd4053a08b61ceaa9abef3b2b16e0d4babee33a2a0";
 
     fn unhex(s: &str) -> Vec<u8> {
         let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -700,7 +700,7 @@ mod tests {
             b
         };
         mixed.viewing_ec_seed = Some(wrong);
-        let (ek, _) = MlKem768::keygen(&mixed.kem_seed).unwrap();
+        let (ek, _) = MlKem1024::keygen(&mixed.kem_seed).unwrap();
         assert_eq!(ek, meta.ek, "the KEM half is untouched");
         assert!(matches!(
             SchemeId3::bind(&mixed, &meta),
@@ -717,8 +717,8 @@ mod tests {
         let mut z_corrupt = tracking.clone();
         z_corrupt.kem_seed[63] ^= 0x80; // last bit of `z`
 
-        let (ek_good, _) = MlKem768::keygen(&tracking.kem_seed).unwrap();
-        let (ek_z, _) = MlKem768::keygen(&z_corrupt.kem_seed).unwrap();
+        let (ek_good, _) = MlKem1024::keygen(&tracking.kem_seed).unwrap();
+        let (ek_z, _) = MlKem1024::keygen(&z_corrupt.kem_seed).unwrap();
         assert_eq!(
             ek_good, ek_z,
             "ek depends on d alone -- FIPS 203 KeyGen_internal"
@@ -736,10 +736,10 @@ mod tests {
         assert_eq!(m_z.shared_secret, m_ok.shared_secret);
         assert!(SchemeId3::spend_key(&master, &m_z).is_ok());
 
-        let (foreign_ek, _) = MlKem768::keygen(&[0x5a; 64]).unwrap();
-        let (foreign_ct, _) = MlKem768::encapsulate(&foreign_ek, &[0x6b; 32]).unwrap();
-        let rejected_ok = MlKem768::decapsulate(&tracking.kem_seed, &foreign_ct).unwrap();
-        let rejected_z = MlKem768::decapsulate(&z_corrupt.kem_seed, &foreign_ct).unwrap();
+        let (foreign_ek, _) = MlKem1024::keygen(&[0x5a; 64]).unwrap();
+        let (foreign_ct, _) = MlKem1024::encapsulate(&foreign_ek, &[0x6b; 32]).unwrap();
+        let rejected_ok = MlKem1024::decapsulate(&tracking.kem_seed, &foreign_ct).unwrap();
+        let rejected_z = MlKem1024::decapsulate(&z_corrupt.kem_seed, &foreign_ct).unwrap();
         assert_ne!(
             rejected_ok, rejected_z,
             "different z values must produce different implicit-rejection secrets"
@@ -847,7 +847,7 @@ mod tests {
     fn bind_caches_the_recomputed_key_and_it_round_trips_a_payment() {
         let (meta, master, tracking) = SchemeId3::keygen(&seed128()).unwrap();
         let scanner = SchemeId3::bind(&tracking, &meta).unwrap();
-        let (recomputed, _) = MlKem768::keygen(&tracking.kem_seed).unwrap();
+        let (recomputed, _) = MlKem1024::keygen(&tracking.kem_seed).unwrap();
         assert_eq!(scanner.ek, recomputed);
         assert_eq!(
             scanner.ek, meta.ek,
@@ -892,11 +892,11 @@ mod tests {
         let hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{x:02x}")).collect() };
         assert_eq!(
             hex(SchemeId3::spend_key_bytes(&sk)),
-            "cb1f6323341ae29a0ebca837b1787a5a4a6b5d11916b0b5f2905d109756c998b"
+            "179e44f7c52fd96a6b417e9a40cdee178a617735133b48455ac7b7ea2059259b"
         );
         assert_eq!(
             hex(&m.stealth_address),
-            "ad0f2e9dac5a0df0a31455d92c6efd330983672d"
+            "96235738738fb81ed540e219396e146ecfa2cf58"
         );
 
         let mut master_b = master_a.clone();
@@ -943,7 +943,7 @@ mod tests {
         let viewing_seed = tracking.viewing_ec_seed.expect("schemeId 3 tracking key");
         let viewing_pk = meta.viewing_ec;
         let ss_ec = pqsa_ec::ecdh(&viewing_seed, &epk).unwrap();
-        let ss_pq = MlKem768::decapsulate(&tracking.kem_seed, &modified.ct)
+        let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, &modified.ct)
             .expect("implicit rejection returns a pseudorandom secret");
         let rejected_ss = combine_secrets(
             DS_HYBRID,
@@ -1031,7 +1031,7 @@ mod tests {
         let mut sender = pqsa_core::SenderState::resume(&[0x5a; 32], 0);
         let ann = SchemeId3::announce(&meta, &sender.draw_seed::<SchemeId3>().unwrap()).unwrap();
         let (addr, epk, metadata) = SchemeId3::announcement_to_bytes(&ann);
-        assert_eq!(epk.len(), 33 + MlKem768::CT_BYTES);
+        assert_eq!(epk.len(), 33 + MlKem1024::CT_BYTES);
         assert_eq!(metadata.len(), VIEW_TAG_BYTES);
 
         let blob: Vec<u8> = addr.iter().chain(&epk).chain(&metadata).copied().collect();
@@ -1041,7 +1041,7 @@ mod tests {
             .collect();
         assert_eq!(
             digest,
-            "b41b33fe1bfd55b23f7704ff9ee15d991ec1d5dd6a0d261752f4485068abc5ef"
+            "f38d841c0025d6c249ac3b316b647c89320da7bd7121b2b0bdba35314bc53cbb"
         );
     }
 }

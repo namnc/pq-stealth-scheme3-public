@@ -1,37 +1,39 @@
 # PQ Stealth Addresses — schemeId 3
 
-Post-quantum stealth addresses for Ethereum: 
-one `schemeId` extending [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564) 
-with an ML-KEM-768 encapsulation combined with a secp256k1 ECDH secret (for implementation risk hedging), 
-one announcement per payment, no protocol change.
-**Spending stays ordinary secp256k1 ECDSA** - 
-hence, the announcement layer is post-quantum, the spending is NOT.
+Scheme 3 extends [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564) with one
+announcement per payment. It combines ML-KEM-1024 and secp256k1 ECDH to protect
+the link between an announcement and its recipient. **Spending still uses
+secp256k1 ECDSA** and remains vulnerable to a quantum attacker.
 
 | | |
 |---|---|
-| meta-address, registered once via ERC-6538 | `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1184)` = **1 250 B** |
-| announcement, per payment | `epk ‖ ct` 1 121 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 122 B** |
-| announcement gas, Prague | **69 330** for the one measured instance |
-| first-time registration gas | **964 737** for the measured instance |
-| a whole payment (announce, fund, spend) | **111 330** |
+| meta-address, registered once via ERC-6538 | `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B** |
+| announcement, per payment | `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
+| announcement gas, Prague | **88 440** for the one measured instance |
+| first-time registration gas | **1 240 211** for the measured instance |
+| native ETH payment (announce, fund, spend) | **130 440** |
 
 The all-nonzero classical baselines are 28 313 gas for a 34 B announcement and 115 310 gas
-for a 66 B registration. The registry entry is **18.9x the classical one in bytes** (1 250
+for a 66 B registration. The registry entry is **24.8x the classical one in bytes** (1 634
 against 66) and is paid once per `schemeId`. Against that classical baseline,
-Scheme 3 is **2.45x in gas** (69 330 against 28 313) and is paid every time.
+Scheme 3 is **3.12x in gas** (88 440 against 28 313) and is paid every time.
 
 See further on [ethresearch](https://ethresear.ch/t/pq-anonymity-for-stealth-address-protocol/26094).
-The specification is [ERC-8441](https://github.com/ethereum/ERCs/pull/2059), in draft, and is discussed on
+This branch experiments with ML-KEM-1024 under `schemeId` 3.
+Its [specification](spec/ERC-8441-schemeid3.md) and wire format differ from the
+[public ERC-8441 draft](https://eips.ethereum.org/EIPS/eip-8441) discussed on
 [Ethereum Magicians](https://ethereum-magicians.org/t/erc-8441-hybrid-post-quantum-stealth-address-scheme/29923).
+Senders and scanners must use the same version. This branch rejects ML-KEM-768
+meta-addresses and skips their announcements.
 
 ## What is here
 
 | path | what it is |
 |---|---|
-| `spec/ERC-8441-schemeid3.md` | the specification, a copy of `ERCS/erc-8441.md` in ethereum/ERCs, where its links resolve |
+| `spec/ERC-8441-schemeid3.md` | Scheme 3 specification for this branch |
 | `crates/core` | the `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
-| `crates/kem` | ML-KEM-768, over `ml-kem`, checked against NIST's own ACVP cases |
+| `crates/kem` | ML-KEM-768 and ML-KEM-1024 over `ml-kem`, checked against NIST's ACVP cases |
 | `crates/per-payment` | the scheme itself, and ERC-5564's three methods for it (`erc5564`) |
 | `vectors/` | the fixtures saying what each row pins and which wrong output it distinguishes |
 | `harness/` | the gas harnesses: real transactions against a real node, with their receipts |
@@ -42,7 +44,7 @@ The specification is [ERC-8441](https://github.com/ethereum/ERCs/pull/2059), in 
 
 Test with
 ```bash
-cargo test --workspace
+cargo test --workspace --locked
 python3 tools/run_selftests.py
 python3 tools/gen_vectors.py --check
 ```
@@ -55,10 +57,28 @@ Gas, against a local Anvil node:
 python3 harness/bench.py all --check
 ```
 
-The fixtures are generated from `tools/vecprim.py`, 
-which is **independent** from the reference implementation that they test. 
-spec_vector.rs (implementing the test vectors) in per_payment matches the two implementation outputs for additional correctness check.
-For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vectors/tier1/`.
+The Scheme 3 tests in [spec_vectors.rs](crates/per-payment/src/spec_vectors.rs)
+compare the Rust implementation with vectors generated independently by
+[gen_vectors.py](tools/gen_vectors.py) and [vecprim.py](tools/vecprim.py).
+Both the generator and the Rust tests read the ML-KEM-1024 cases directly from
+the pinned NIST files. The vectors use keyGen case 51, encapsulation cases
+51 and 52, decapsulation cases 96 and 97, and key checks 156 and 158.
+
+The fixed ML-KEM-768 cases in `vectors/tier1/` remain regression tests for
+`pqsa-kem`. All 26 cases and both source file checksums match [NIST revision 975de31](https://github.com/usnistgov/ACVP-Server/tree/975de31eb83d87039ec88934fdc47d8c312b892d/gen-val/json-files).
+
+For ML-KEM-768 and ML-KEM-1024, `pqsa-kem` reads two unmodified NIST ACVP files
+from [tests/acvp](crates/kem/tests/acvp). [SHA256SUMS](crates/kem/tests/acvp/SHA256SUMS)
+records the source revision, checksums and case IDs. These tests exercise key
+generation, encapsulation and encapsulation key validation through the public API.
+NIST supplies expanded keys for decapsulation, so those cases test RustCrypto directly.
+Separate round trips exercise the public 64-byte seed API.
+
+The [daily workflow](.github/workflows/ml-kem-acvp.yml) tests the pinned revision and
+retests both parameter sets in the runner checkout if either upstream file changed.
+It reports added, removed and modified cases. To update the snapshot, review both
+files from a single NIST commit and update `SHA256SUMS` with them. Regenerate
+the Scheme 3 fixtures with `python3 tools/gen_vectors.py` and review the diff.
 
 ## Secret ownership
 

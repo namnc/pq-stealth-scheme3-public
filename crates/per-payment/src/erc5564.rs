@@ -16,10 +16,10 @@ use crate::{
 };
 use pqsa_core::{Bytes32, Error, StealthScheme, VIEW_TAG_BYTES};
 use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem768};
+use pqsa_kem::{Kem, MlKem1024};
 
 /// `viewingKey` length: the tracking key `viewing_ec ‖ d ‖ z`. §2.1.
-pub const VIEWING_KEY_BYTES: usize = 32 + MlKem768::KEYGEN_SEED_BYTES;
+pub const VIEWING_KEY_BYTES: usize = 32 + MlKem1024::KEYGEN_SEED_BYTES;
 
 /// What `generateStealthAddress` returns: `(stealthAddress, ephemeralPubKey, viewTag)`.
 pub type GeneratedStealthAddress = ([u8; 20], Vec<u8>, [u8; VIEW_TAG_BYTES]);
@@ -98,7 +98,7 @@ fn scanner_from(viewing_key: &[u8], spending: CompressedPoint) -> Result<Scanner
     let (viewing_ec, kem_seed) = viewing_key.split_at(32);
     let viewing_ec_seed: &Bytes32 = viewing_ec.try_into().map_err(|_| Error::Malformed)?;
     let viewing_pk_ec = pqsa_ec::public_point(viewing_ec_seed)?;
-    let (ek, kem_seed) = MlKem768::keygen(kem_seed)?;
+    let (ek, kem_seed) = MlKem1024::keygen(kem_seed)?;
     Ok(Scanner {
         kem_seed,
         viewing_ec_seed: (*viewing_ec_seed).into(),
@@ -260,7 +260,7 @@ mod tests {
     fn a_malformed_ephemeral_pub_key_is_false_not_an_error() {
         let r = ours();
         let (address, honest, _) = generate_stealth_address(&r.meta_bytes).unwrap();
-        let mut shapes: Vec<Vec<u8>> = [0, 33, 1120, 1122]
+        let mut shapes: Vec<Vec<u8>> = [0, 33, 1121, 1600, 1602]
             .iter()
             .map(|&len| {
                 let mut field = honest.clone();
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn generate_rejects_what_decoding_rejects() {
         let r = ours();
-        for len in [0, 1249, 1251] {
+        for len in [0, 1250, 1633, 1635] {
             let mut bad = r.meta_bytes.clone();
             bad.resize(len, 0);
             assert_eq!(

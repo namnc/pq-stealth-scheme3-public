@@ -5,7 +5,7 @@ tests self-consistency and nothing else, which is why the generator comes ahead 
 cryptography. This module is the other half of that rule: the arithmetic
 the generator needs, written from the standards rather than taken from `crates/`.
 
-Not a KEM either. ML-KEM-768 in pure Python is a project rather than a function, and writing
+Not a KEM either. ML-KEM-1024 in pure Python is a project rather than a function, and writing
 one would put a second unreviewed KEM in the tree -- so the generator consumes NIST ACVP
 `(ek, m, ct, ss)` tuples instead, which is what the tier-1/tier-2 split already says: tier 1
 is ACVP and "we generate nothing".
@@ -200,7 +200,7 @@ def eip55(addr20: bytes) -> str:
 DS_OFFSET = b"pq-stealth/offset/v1"
 DS_VIEWTAG = b"pq-stealth/view-tag/v1"
 # --------------------------------------------------------------------------------------
-# ML-KEM-768, from a third-party implementation, OPTIONAL
+# ML-KEM-1024, from a third-party implementation, OPTIONAL
 # --------------------------------------------------------------------------------------
 #
 # `kyber-py` if it is installed, `None` otherwise. OPTIONAL on purpose: nothing else here has
@@ -215,15 +215,15 @@ DS_VIEWTAG = b"pq-stealth/view-tag/v1"
 # `PQSA_NO_KEM=1` forces the absent branch, so one machine can exercise both worlds. The absent
 # branch is the one a bare checkout takes, so it is the one a reviewer meets first.
 if os.environ.get("PQSA_NO_KEM") == "1":                    # pragma: no cover - env dependent
-    _ML_KEM_768 = None
+    _ML_KEM_1024 = None
 else:
     try:                                                    # pragma: no cover - env dependent
-        from kyber_py.ml_kem import ML_KEM_768 as _ML_KEM_768
+        from kyber_py.ml_kem import ML_KEM_1024 as _ML_KEM_1024
     except ImportError:                                     # pragma: no cover
-        _ML_KEM_768 = None
+        _ML_KEM_1024 = None
 def have_kem() -> bool:
     """Whether an ML-KEM implementation is available to this process."""
-    return _ML_KEM_768 is not None
+    return _ML_KEM_1024 is not None
 
 
 def kem_keygen(dz: bytes) -> tuple[bytes, bytes]:
@@ -231,10 +231,10 @@ def kem_keygen(dz: bytes) -> tuple[bytes, bytes]:
 
     Takes the 64-byte `(d, z)` seed because §2.1 makes the tracking key carry that seed rather
     than the expanded form -- so the caller holds 64 bytes and expands on demand, which is the
-    property that makes the tracking key 96 bytes and not 2 432.
+    property that makes the tracking key 96 bytes and not 3 200.
     """
     assert len(dz) == 64, f"(d, z) is 64 bytes, got {len(dz)}"
-    return _ML_KEM_768._keygen_internal(dz[:32], dz[32:])
+    return _ML_KEM_1024._keygen_internal(dz[:32], dz[32:])
 
 
 def kem_encaps(ek: bytes, m: bytes) -> tuple[bytes, bytes]:
@@ -242,27 +242,18 @@ def kem_encaps(ek: bytes, m: bytes) -> tuple[bytes, bytes]:
 
     Returned in the order the specification writes them, `(ct, ss)`, which is the REVERSE of
     the library's `(ss, ct)`. Normalised here rather than at each call site: a fixture with the
-    two swapped is 1 088 bytes of plausible hex in a 32-byte field and would be caught, but the
-    32/1088 confusion in the other direction would not be.
+    two swapped is 1 568 bytes of plausible hex in a 32-byte field and would be caught, but the
+    32/1568 confusion in the other direction would not be.
     """
     assert len(m) == 32, f"m is 32 bytes, got {len(m)}"
-    ss, ct = _ML_KEM_768._encaps_internal(ek, m)
+    ss, ct = _ML_KEM_1024._encaps_internal(ek, m)
     return ct, ss
+
+
 def kem_decaps_expanded(dk: bytes, ct: bytes) -> bytes:
-    """`ML-KEM.Decaps(dk, ct)` from the EXPANDED 2 400-byte key.
-
-    **This exists for one purpose: consuming NIST's ACVP decapsulation cases**, whose `dk` is
-    the expanded form. §2.1 makes the tracking key carry the 64-byte `(d, z)` seed, and the
-    difference is what makes a delegated tracking key 96 bytes rather than 2 432 -- so no
-    derivation in this repository takes this path, and `kem_decaps` above is the one our vectors
-    use.
-
-    Kept separate rather than folded into `kem_decaps` with a length switch, because a function
-    that silently accepts either representation is a function through which the expanded form
-    can reach a fixture. §2.1's delegated object is defined by its exact contents.
-    """
-    assert len(dk) == 2400, f"the expanded dk is 2 400 bytes, got {len(dk)}"
-    return _ML_KEM_768.decaps(dk, ct)
+    """Check NIST cases that supply a 3168-byte expanded dk without a (d, z) seed."""
+    assert len(dk) == 3168, f"the expanded dk is 3 168 bytes, got {len(dk)}"
+    return _ML_KEM_1024.decaps(dk, ct)
 
 
 def acvp_selftest(tier1: dict) -> list[str]:
@@ -275,24 +266,24 @@ def acvp_selftest(tier1: dict) -> list[str]:
     if not have_kem():
         return []
     bad: list[str] = []
-    for c in tier1.get("keygen", []):
+    for c in tier1["keyGen"].values():
         ek, _dk = kem_keygen(bytes.fromhex(c["d"] + c["z"]))
-        if ek.hex() != c["ek"]:
+        if ek != bytes.fromhex(c["ek"]):
             bad.append(f"keyGen tcId {c['tcId']}: ek disagrees with ACVP")
-    for c in tier1.get("encapsulation", []):
+    for c in tier1["encapsulation"].values():
         ct, ss = kem_encaps(bytes.fromhex(c["ek"]), bytes.fromhex(c["m"]))
-        if ct.hex() != c["c"]:
+        if ct != bytes.fromhex(c["c"]):
             bad.append(f"encaps tcId {c['tcId']}: ct disagrees with ACVP")
-        if ss.hex() != c["k"]:
+        if ss != bytes.fromhex(c["k"]):
             bad.append(f"encaps tcId {c['tcId']}: ss disagrees with ACVP")
     # DECAPSULATION, deliberately. Without it a KEM with correct keygen and encapsulation for
     # the sampled cases, and a subtly wrong decapsulation path, would pass the advertised
     # oracle. Five of these cases are `modified ciphertext`, which is IMPLICIT REJECTION
     # against NIST's own expected secret -- the behaviour §2.4's required address comparison
     # rests on, the subject of fixture V3-14, and this is its only external check.
-    for c in tier1.get("decapsulation", []):
+    for c in tier1["decapsulation"].values():
         ss = kem_decaps_expanded(bytes.fromhex(c["dk"]), bytes.fromhex(c["c"]))
-        if ss.hex() != c["k"]:
+        if ss != bytes.fromhex(c["k"]):
             bad.append(f"decaps tcId {c['tcId']} ({c['reason']}): ss disagrees with ACVP")
     return bad
 
@@ -301,15 +292,15 @@ ML_KEM_Q = 3329
 
 
 def ek_out_of_range(ek: bytes) -> tuple[int, int] | None:
-    """FIPS 203 §7.2's modulus check on an ML-KEM-768 `ek`: the first 12-bit coefficient of
-    `ek[0:1152]` that is at least q, as `(index, value)`, or None if every one is below q.
+    """FIPS 203 §7.2's modulus check on an ML-KEM-1024 `ek`: the first 12-bit coefficient of
+    `ek[0:1536]` that is at least q, as `(index, value)`, or None if every one is below q.
 
     ByteDecode12 then ByteEncode12 is the identity exactly when no coefficient is at least q, so
     this is the check FIPS 203 states, read off the packing: three bytes hold two coefficients,
-    low nibble of the middle byte with the first. The type check (1 184 bytes) is the caller's.
+    low nibble of the middle byte with the first. The type check (1 568 bytes) is the caller's.
     """
-    assert len(ek) == 1184, f"an ML-KEM-768 ek is 1 184 bytes, got {len(ek)}"
-    for i in range(0, 1152, 3):
+    assert len(ek) == 1568, f"an ML-KEM-1024 ek is 1 568 bytes, got {len(ek)}"
+    for i in range(0, 1536, 3):
         b0, b1, b2 = ek[i], ek[i + 1], ek[i + 2]
         for j, c in enumerate((b0 | (b1 & 0x0F) << 8, b1 >> 4 | b2 << 4)):
             if c >= ML_KEM_Q:

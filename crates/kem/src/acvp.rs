@@ -1,9 +1,7 @@
-//! NIST ACVP cases from `vectors/tier1/ml-kem-768-acvp.json`.
-//!
-//! Keygen and encapsulation run through [`MlKem768`] and compare every byte
-//! NIST published. Decapsulation cases use a 2 400-byte expanded `dk`, which
-//! [`MlKem768::decapsulate`] does not accept; those cases go through `ml-kem`
-//! `from_expanded`.
+//! Fixed ML-KEM-768 regression cases from `vectors/tier1/ml-kem-768-acvp.json`.
+//! The `upstream` tests read both parameter sets from NIST files in `tests/acvp/`.
+
+mod upstream;
 
 use super::*;
 use ml_kem::kem::Kem as MlKemTrait;
