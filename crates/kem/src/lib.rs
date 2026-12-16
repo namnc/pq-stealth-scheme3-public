@@ -1,4 +1,4 @@
-//! ML-KEM-768 and ML-KEM-1024 via RustCrypto `ml-kem`, derandomised.
+//! ML-KEM-768 and ML-KEM-1024 via RustCrypto `ml-kem`.
 //!
 //! Keygen is FIPS 203 `KeyGen_internal(d, z)`. [`Kem::encapsulate`] is `Encaps_internal(ek, m)`:
 //! the 32-byte seed is the message `m`, so a fixture that pins `(ek, m)` pins `(ct, ss)`.
@@ -6,12 +6,12 @@
 //! from the operating system's CSPRNG, then `Encaps_internal`. Decapsulation is ordinary
 //! `Decapsulate`.
 
-use ml_kem::kem::Kem as MlKemTrait;
 use ml_kem::{
-    Decapsulate, KeyExport, MlKem768 as MlKem768Params, MlKem1024 as MlKem1024Params, Seed,
+    Decapsulate, DecapsulationKey768, DecapsulationKey1024, EncapsulationKey768,
+    EncapsulationKey1024, Key, KeyExport, KeyInit, Seed, TryKeyInit,
 };
 use pqsa_core::{Bytes32, Error};
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// KEM with seeded and random encapsulation. Sizes from FIPS 203 (`tools/derive_sizes.py`).
 pub trait Kem {
@@ -59,7 +59,7 @@ pub trait Kem {
     ///
     /// # Errors
     ///
-    /// [`Error::Malformed`] if `dk_seed` has the wrong length; [`Error::Kem`] if `ct` has the
+    /// [`Error::Malformed`] if `dk_seed` has the wrong length, [`Error::Kem`] if `ct` has the
     /// wrong length.
     fn decapsulate(dk_seed: &[u8], ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error>;
 }
@@ -73,44 +73,70 @@ impl Kem for MlKem768 {
     const KEYGEN_SEED_BYTES: usize = 64;
     const ENCAP_SEED_BYTES: usize = 32;
 
-    /// Returns `(ek, dk_seed)` with `dk_seed` the 64-byte input, not the expanded key.
     fn keygen(seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
-        let dz = Zeroizing::new(Seed::try_from(seed).map_err(|_| Error::Malformed)?);
-        let dk = <MlKem768Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
-        let ek = dk.encapsulation_key().to_bytes().to_vec();
+        let dk = DecapsulationKey768::new_from_slice(seed).map_err(|_| Error::Malformed)?;
+        let ek = dk.encapsulation_key().to_bytes();
         debug_assert_eq!(ek.len(), Self::EK_BYTES);
-        Ok((ek, Zeroizing::new(dz.to_vec())))
+        Ok((ek.to_vec(), Zeroizing::new(seed.to_vec())))
     }
 
     fn encapsulate(ek: &[u8], seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Bytes32>), Error> {
-        let m = Zeroizing::new(ml_kem::B32::try_from(seed).map_err(|_| Error::Malformed)?);
-        let key = ml_kem::Key::<<MlKem768Params as MlKemTrait>::EncapsulationKey>::try_from(ek)
-            .map_err(|_| Error::Kem)?;
-        let ek =
-            <MlKem768Params as MlKemTrait>::EncapsulationKey::new(&key).map_err(|_| Error::Kem)?;
-        let (ct, ss) = ek.encapsulate_deterministic(&m);
-        let ss = Zeroizing::new(ss);
+        let m = seed.try_into().map_err(|_| Error::Malformed)?;
+        let ek = EncapsulationKey768::new_from_slice(ek).map_err(|_| Error::Kem)?;
+        let (ct, ss) = ek.encapsulate_deterministic(m);
         debug_assert_eq!(ct.len(), Self::CT_BYTES);
-        Ok((
-            ct.to_vec(),
-            Zeroizing::new(ss.as_slice().try_into().map_err(|_| Error::Kem)?),
-        ))
+        Ok((ct.to_vec(), Zeroizing::new(ss.into())))
     }
 
     fn decapsulate(dk_seed: &[u8], ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error> {
-        let dz = Zeroizing::new(Seed::try_from(dk_seed).map_err(|_| Error::Malformed)?);
-        let ct = ml_kem::Ciphertext::<MlKem768Params>::try_from(ct).map_err(|_| Error::Kem)?;
-        let dk = <MlKem768Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
-        // Implicit rejection: a foreign well-formed ciphertext returns a pseudorandom secret.
-        let ss = Zeroizing::new(dk.decapsulate(&ct));
-        Ok(Zeroizing::new(
-            ss.as_slice().try_into().map_err(|_| Error::Kem)?,
-        ))
+        let seed: &Seed = dk_seed.try_into().map_err(|_| Error::Malformed)?;
+        let ct = ct.try_into().map_err(|_| Error::Kem)?;
+        let dk = DecapsulationKey768::new(seed);
+        Ok(Zeroizing::new(dk.decapsulate(ct).into()))
     }
 }
 
 /// ML-KEM-1024 as in FIPS 203.
 pub struct MlKem1024;
+
+/// Expanded ML-KEM-1024 key for scanning multiple announcements.
+/// The combiner needs the serialized public key on every scan.
+#[derive(Clone)]
+pub struct MlKem1024DecapsulationKey {
+    dk: DecapsulationKey1024,
+    ek: Key<EncapsulationKey1024>,
+}
+
+impl ZeroizeOnDrop for MlKem1024DecapsulationKey where DecapsulationKey1024: ZeroizeOnDrop {}
+
+impl MlKem1024DecapsulationKey {
+    /// Expand a 64-byte `(d, z)` seed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Malformed`] if the seed has the wrong length.
+    pub fn from_seed(seed: &[u8]) -> Result<Self, Error> {
+        let dk = DecapsulationKey1024::new_from_slice(seed).map_err(|_| Error::Malformed)?;
+        let ek = dk.encapsulation_key().to_bytes();
+        Ok(Self { dk, ek })
+    }
+
+    /// Public `ek` for the registry comparison and the payment combiner.
+    #[must_use]
+    pub fn encapsulation_key(&self) -> &[u8] {
+        self.ek.as_slice()
+    }
+
+    /// Decapsulate with the same implicit rejection as [`Kem::decapsulate`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Kem`] if `ct` has the wrong length.
+    pub fn decapsulate(&self, ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error> {
+        let ct = ct.try_into().map_err(|_| Error::Kem)?;
+        Ok(Zeroizing::new(self.dk.decapsulate(ct).into()))
+    }
+}
 
 impl Kem for MlKem1024 {
     const EK_BYTES: usize = 1_568;
@@ -118,39 +144,25 @@ impl Kem for MlKem1024 {
     const KEYGEN_SEED_BYTES: usize = 64;
     const ENCAP_SEED_BYTES: usize = 32;
 
-    /// Returns `(ek, dk_seed)` with `dk_seed` the 64-byte input, not the expanded key.
     fn keygen(seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
-        let dz = Zeroizing::new(Seed::try_from(seed).map_err(|_| Error::Malformed)?);
-        let dk = <MlKem1024Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
-        let ek = dk.encapsulation_key().to_bytes().to_vec();
-        debug_assert_eq!(ek.len(), Self::EK_BYTES);
-        Ok((ek, Zeroizing::new(dz.to_vec())))
+        let key = MlKem1024DecapsulationKey::from_seed(seed)?;
+        debug_assert_eq!(key.ek.len(), Self::EK_BYTES);
+        Ok((key.ek.to_vec(), Zeroizing::new(seed.to_vec())))
     }
 
     fn encapsulate(ek: &[u8], seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Bytes32>), Error> {
-        let m = Zeroizing::new(ml_kem::B32::try_from(seed).map_err(|_| Error::Malformed)?);
-        let key = ml_kem::Key::<<MlKem1024Params as MlKemTrait>::EncapsulationKey>::try_from(ek)
-            .map_err(|_| Error::Kem)?;
-        let ek =
-            <MlKem1024Params as MlKemTrait>::EncapsulationKey::new(&key).map_err(|_| Error::Kem)?;
-        let (ct, ss) = ek.encapsulate_deterministic(&m);
-        let ss = Zeroizing::new(ss);
+        let m = seed.try_into().map_err(|_| Error::Malformed)?;
+        let ek = EncapsulationKey1024::new_from_slice(ek).map_err(|_| Error::Kem)?;
+        let (ct, ss) = ek.encapsulate_deterministic(m);
         debug_assert_eq!(ct.len(), Self::CT_BYTES);
-        Ok((
-            ct.to_vec(),
-            Zeroizing::new(ss.as_slice().try_into().map_err(|_| Error::Kem)?),
-        ))
+        Ok((ct.to_vec(), Zeroizing::new(ss.into())))
     }
 
     fn decapsulate(dk_seed: &[u8], ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error> {
-        let dz = Zeroizing::new(Seed::try_from(dk_seed).map_err(|_| Error::Malformed)?);
-        let ct = ml_kem::Ciphertext::<MlKem1024Params>::try_from(ct).map_err(|_| Error::Kem)?;
-        let dk = <MlKem1024Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
-        // Implicit rejection: a foreign well-formed ciphertext returns a pseudorandom secret.
-        let ss = Zeroizing::new(dk.decapsulate(&ct));
-        Ok(Zeroizing::new(
-            ss.as_slice().try_into().map_err(|_| Error::Kem)?,
-        ))
+        let seed: &Seed = dk_seed.try_into().map_err(|_| Error::Malformed)?;
+        let ct = ct.try_into().map_err(|_| Error::Kem)?;
+        let dk = DecapsulationKey1024::new(seed);
+        Ok(Zeroizing::new(dk.decapsulate(ct).into()))
     }
 }
 

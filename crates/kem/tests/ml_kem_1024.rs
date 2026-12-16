@@ -1,7 +1,7 @@
 //! Public seed-wrapper checks. These round trips are not independent known-answer tests.
 
 use pqsa_core::Error;
-use pqsa_kem::{Kem, MlKem1024};
+use pqsa_kem::{Kem, MlKem1024, MlKem1024DecapsulationKey};
 
 #[test]
 fn deterministic_encapsulation_and_seed_decapsulation() {
@@ -49,9 +49,16 @@ fn random_encapsulation_round_trips_and_is_fresh() {
 #[test]
 fn wrong_lengths_are_errors() {
     let (ek, dk_seed) = MlKem1024::keygen(&[0x11; 64]).unwrap();
+    let dk = MlKem1024DecapsulationKey::from_seed(&dk_seed).unwrap();
     let (ct, _) = MlKem1024::encapsulate(&ek, &[0x33; 32]).unwrap();
+    assert_eq!(MlKem1024::decapsulate(&[], &[]), Err(Error::Malformed));
+    assert_eq!(MlKem1024::encapsulate(&[], &[]), Err(Error::Malformed));
     // The seed API must also reject the 3 168-byte expanded ML-KEM-1024 dk.
     for len in [0, 32, 63, 65, 96, 2400, 3168] {
+        assert!(matches!(
+            MlKem1024DecapsulationKey::from_seed(&vec![0; len]),
+            Err(Error::Malformed)
+        ));
         assert!(
             matches!(MlKem1024::keygen(&vec![0; len]), Err(Error::Malformed)),
             "keygen seed length {len}"
@@ -90,12 +97,13 @@ fn wrong_lengths_are_errors() {
             ),
             "ciphertext length {len}"
         );
+        assert_eq!(dk.decapsulate(&vec![0; len]), Err(Error::Kem));
     }
 }
 
 #[test]
 fn encapsulation_rejects_noncanonical_key_coefficients() {
-    let (mut ek, _) = MlKem1024::keygen(&[0x11; 64]).unwrap();
+    let (mut ek, seed) = MlKem1024::keygen(&[0x11; 64]).unwrap();
     // Two 12-bit coefficients of 4095 fail the modulus check despite the correct length.
     ek[..3].fill(0xff);
     assert!(matches!(
@@ -106,6 +114,11 @@ fn encapsulation_rejects_noncanonical_key_coefficients() {
         MlKem1024::encapsulate_random(&ek),
         Err(Error::Kem)
     ));
+
+    // ML-KEM-1024 ciphertexts have the same length as ek, but no modulus check.
+    let dk = MlKem1024DecapsulationKey::from_seed(&seed).unwrap();
+    let rejected = MlKem1024::decapsulate(&seed, &ek).expect("implicit rejection");
+    assert_eq!(dk.decapsulate(&ek).unwrap(), rejected);
 }
 
 #[test]
@@ -129,6 +142,12 @@ fn implicit_rejection_uses_seed_z() {
     assert_ne!(other_rejected, ss);
     assert_ne!(rejected, other_rejected, "rejection depends on z");
     assert_eq!(MlKem1024::decapsulate(&dk_seed, &ct).unwrap(), rejected);
+
+    // A scanner keeps using the same key after a foreign announcement.
+    let cached = MlKem1024DecapsulationKey::from_seed(&dk_seed).unwrap();
+    assert_eq!(cached.decapsulate(&ct).unwrap(), rejected);
+    ct[0] ^= 1;
+    assert_eq!(cached.decapsulate(&ct).unwrap(), ss);
 }
 
 #[test]
@@ -146,8 +165,9 @@ fn decapsulating_a_foreign_ciphertext_does_not_fail() {
 fn secret_types_zeroize_on_drop() {
     fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
     fn assert_zeroize_on_drop_type<T: zeroize::ZeroizeOnDrop>() {}
-    assert_zeroize_on_drop_type::<<ml_kem::MlKem1024 as ml_kem::kem::Kem>::DecapsulationKey>();
+    assert_zeroize_on_drop_type::<ml_kem::DecapsulationKey1024>();
     let (ek, seed) = MlKem1024::keygen(&[0x11; 64]).unwrap();
+    assert_zeroize_on_drop(&MlKem1024DecapsulationKey::from_seed(&seed).unwrap());
     let (ct, ss) = MlKem1024::encapsulate(&ek, &[0x33; 32]).unwrap();
     assert_zeroize_on_drop(&seed);
     assert_zeroize_on_drop(&ss);

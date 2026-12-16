@@ -1,7 +1,7 @@
 //! FIPS 203 cases from NIST. See `tests/acvp/SHA256SUMS` for the source revision.
 
 use super::{hx, keygen_dz, tc_id};
-use crate::{Kem, MlKem768, MlKem768Params, MlKem1024, MlKem1024Params};
+use crate::{Kem, MlKem768, MlKem1024, MlKem1024DecapsulationKey};
 use ml_kem::{Decapsulate, Kem as MlKemTrait};
 use pqsa_core::Error;
 use serde_json::Value;
@@ -121,6 +121,23 @@ fn keygen_matches_nist() {
 }
 
 #[test]
+#[allow(deprecated)] // NIST keyGen cases include the expanded dk.
+fn scanner_key_matches_nist() {
+    use ml_kem::ExpandedKeyEncoding;
+
+    for (id, case) in cases("ML-KEM-1024", "keyGen") {
+        let key = MlKem1024DecapsulationKey::from_seed(&keygen_dz(case))
+            .unwrap_or_else(|e| panic!("tcId {id}: {e}"));
+        assert_eq!(key.encapsulation_key(), hx(case, "ek"), "tcId {id}: ek");
+        assert_eq!(
+            key.dk.to_expanded_bytes().as_slice(),
+            hx(case, "dk"),
+            "tcId {id}: full dk"
+        );
+    }
+}
+
+#[test]
 fn encapsulation_matches_nist() {
     check_encapsulation::<MlKem768>("ML-KEM-768");
     check_encapsulation::<MlKem1024>("ML-KEM-1024");
@@ -134,6 +151,6 @@ fn encapsulation_key_checks_match_nist() {
 
 #[test]
 fn expanded_dk_decapsulation_matches_nist() {
-    check_expanded_decapsulation::<MlKem768, MlKem768Params>("ML-KEM-768");
-    check_expanded_decapsulation::<MlKem1024, MlKem1024Params>("ML-KEM-1024");
+    check_expanded_decapsulation::<MlKem768, ml_kem::MlKem768>("ML-KEM-768");
+    check_expanded_decapsulation::<MlKem1024, ml_kem::MlKem1024>("ML-KEM-1024");
 }

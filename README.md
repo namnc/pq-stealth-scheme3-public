@@ -42,6 +42,8 @@ meta-addresses and skips their announcements.
 
 ## Tests
 
+The Rust workspace requires Rust 1.89 or later.
+
 Test with
 ```bash
 cargo test --workspace --locked
@@ -81,6 +83,9 @@ files from a single NIST commit and update `SHA256SUMS` with them. Regenerate
 the Scheme 3 fixtures with `python3 tools/gen_vectors.py` and review the diff.
 
 ## Secret ownership
+
+`SchemeId3::bind` expands the ML-KEM key once. Borrow the scanner across announcements.
+Cloning it copies the private key. With `ml-kem`'s `zeroize` feature, each copy is wiped on drop.
 
 Owned seeds, shared secrets and offsets use `zeroize::Zeroizing`; spending keys use
 `secrecy::SecretBox<[u8; 32]>`. Borrow signer input with `SchemeId3::spend_key_bytes(&key)`

@@ -32,7 +32,7 @@ use pqsa_core::{
     reject_if_spending_key_is_delegated,
 };
 use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem1024};
+use pqsa_kem::{Kem, MlKem1024, MlKem1024DecapsulationKey};
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
@@ -127,16 +127,13 @@ pub struct Tracking {
 
 /// Tracking bound to a meta-address, plus values [`StealthScheme::scan`] reuses.
 ///
-/// Only [`StealthScheme::bind`] constructs this. `ek` is recomputed from `kem_seed` and
-/// checked against the registry.
+/// [`StealthScheme::bind`] expands the ML-KEM key once and checks `ek` and the viewing
+/// point against the registry. Borrow the scanner across announcements to avoid copying keys.
 #[derive(Clone)]
 pub struct Scanner {
-    /// The delegated `(d, z)` pair. Decapsulation's input.
-    kem_seed: Zeroizing<Vec<u8>>,
+    dk: MlKem1024DecapsulationKey,
     /// Viewing scalar.
     viewing_ec_seed: Zeroizing<Bytes32>,
-    /// The encapsulation key **recomputed from `kem_seed` and verified** against the registry.
-    ek: Vec<u8>,
     /// Viewing point, derived once.
     viewing_pk_ec: CompressedPoint,
     /// The registry's spending point. Not delegated material; §2.5 needs it to derive.
@@ -152,11 +149,19 @@ pub struct Scanner {
 /// [`Error::Malformed`] if `kem_seed` has the wrong length;
 /// [`Error::TrackingKeyMismatch`] if the recomputed key differs from `registered`.
 pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error> {
-    let (ek, _) = MlKem1024::keygen(kem_seed)?;
-    if ek.as_slice() != registered {
+    let dk = dk_for_registered_ek(kem_seed, registered)?;
+    Ok(dk.encapsulation_key().to_vec())
+}
+
+fn dk_for_registered_ek(
+    kem_seed: &[u8],
+    registered: &[u8],
+) -> Result<MlKem1024DecapsulationKey, Error> {
+    let dk = MlKem1024DecapsulationKey::from_seed(kem_seed)?;
+    if dk.encapsulation_key() != registered {
         return Err(Error::TrackingKeyMismatch);
     }
-    Ok(ek)
+    Ok(dk)
 }
 
 /// ERC-5564 payload. §3: `epk ‖ ct` in `ephemeralPubKey`, `view_tag` at `metadata[0]`.
@@ -207,6 +212,10 @@ impl Announcement {
     #[must_use]
     pub fn ct(&self) -> &[u8] {
         &self.ct
+    }
+
+    fn ephemeral_pub_key(&self) -> Vec<u8> {
+        [self.epk.as_bytes().as_slice(), &self.ct].concat()
     }
 }
 
@@ -313,9 +322,7 @@ fn match_from_secret(
     if view_tag_of(ss) != *announced_tag {
         return None;
     }
-    let offset = offset_of(ss).ok()?;
-    let stealth = add_points(spending, &offset)?;
-    let stealth_address = pqsa_ec::address_of(&stealth);
+    let stealth_address = stealth_address_from_secret(ss, spending)?;
     if stealth_address != *announced_address {
         return None;
     }
@@ -323,6 +330,12 @@ fn match_from_secret(
         stealth_address,
         shared_secret: Zeroizing::new(*ss),
     })
+}
+
+fn stealth_address_from_secret(ss: &Bytes32, spending: &CompressedPoint) -> Option<[u8; 20]> {
+    let offset = offset_of(ss).ok()?;
+    let stealth = add_points(spending, &offset)?;
+    Some(pqsa_ec::address_of(&stealth))
 }
 
 /// `spending_pk + offset·G`.
@@ -341,22 +354,38 @@ fn parse_ephemeral_pub_key(field: &[u8]) -> Option<(CompressedPoint, &[u8])> {
     Some((pqsa_ec::decode_point(epk).ok()?, ct))
 }
 
-/// §2.5 up to `ss`: ECDH, decapsulation and the combiner, with the scanner's verified `ek`.
 fn payment_secret(
     scanner: &Scanner,
     epk: &CompressedPoint,
     ct: &[u8],
 ) -> Option<Zeroizing<Bytes32>> {
-    let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, epk).ok()?;
-    let ss_pq = MlKem1024::decapsulate(&scanner.kem_seed, ct).ok()?;
+    decapsulate_payment(
+        &scanner.viewing_ec_seed,
+        &scanner.viewing_pk_ec,
+        &scanner.dk,
+        epk,
+        ct,
+    )
+}
+
+/// §2.5 up to `ss`: ECDH, decapsulation and the combiner.
+fn decapsulate_payment(
+    viewing_ec_seed: &Bytes32,
+    viewing_pk_ec: &CompressedPoint,
+    dk: &MlKem1024DecapsulationKey,
+    epk: &CompressedPoint,
+    ct: &[u8],
+) -> Option<Zeroizing<Bytes32>> {
+    let ss_ec = pqsa_ec::ecdh(viewing_ec_seed, epk).ok()?;
+    let ss_pq = dk.decapsulate(ct).ok()?;
     combine_secrets(
         DS_HYBRID,
         &ss_ec,
         &ss_pq,
         epk,
         ct,
-        &scanner.viewing_pk_ec,
-        &scanner.ek,
+        viewing_pk_ec,
+        dk.encapsulation_key(),
     )
     .ok()
 }
@@ -488,8 +517,7 @@ impl StealthScheme for SchemeId3 {
             return Err(Error::TrackingKeyMismatch);
         }
         Ok(Scanner {
-            ek: verified_ek(&tracking.kem_seed, &meta.ek)?,
-            kem_seed: tracking.kem_seed.clone(),
+            dk: dk_for_registered_ek(&tracking.kem_seed, &meta.ek)?,
             viewing_pk_ec,
             viewing_ec_seed: viewing_ec_seed.clone(),
             spending: meta.spending,
@@ -532,7 +560,7 @@ impl StealthScheme for SchemeId3 {
     fn announcement_to_bytes(ann: &Announcement) -> ([u8; 20], Vec<u8>, Vec<u8>) {
         (
             ann.stealth_address,
-            [ann.epk.as_bytes().as_slice(), &ann.ct].concat(),
+            ann.ephemeral_pub_key(),
             ann.view_tag.to_vec(),
         )
     }
@@ -600,7 +628,7 @@ macro_rules! redacted_debug {
 
 redacted_debug!(Master, secrets: [spending_seed, viewing_ec_seed, kem_seed], shown: []);
 redacted_debug!(Tracking, secrets: [viewing_ec_seed, kem_seed], shown: []);
-redacted_debug!(Scanner, secrets: [kem_seed, viewing_ec_seed], shown: [ek, viewing_pk_ec, spending]);
+redacted_debug!(Scanner, secrets: [dk, viewing_ec_seed], shown: [viewing_pk_ec, spending]);
 redacted_debug!(Match, secrets: [shared_secret], shown: [stealth_address]);
 
 pub mod erc5564;
@@ -645,7 +673,7 @@ mod tests {
         assert_zeroize_on_drop(&tracking.viewing_ec_seed);
         assert_zeroize_on_drop(&tracking.kem_seed);
         assert_zeroize_on_drop(&scanner.viewing_ec_seed);
-        assert_zeroize_on_drop(&scanner.kem_seed);
+        assert_zeroize_on_drop(&scanner.dk);
         assert_zeroize_on_drop(&matched.shared_secret);
         assert_zeroize_on_drop(&derive_from_shared_secret(&matched.shared_secret).unwrap().0);
         assert_zeroize_on_drop(&payment_secret(&scanner, &ann.epk, &ann.ct).unwrap());
@@ -730,8 +758,9 @@ mod tests {
 
         let ann = SchemeId3::announce(&meta, &[0x77u8; 64]).unwrap();
         let scanner_z = SchemeId3::bind(&z_corrupt, &meta).unwrap();
+        let scanner = SchemeId3::bind(&tracking, &meta).unwrap();
         let m_z = SchemeId3::scan(&scanner_z, &ann).expect("z does not affect a valid decaps");
-        let m_ok = SchemeId3::scan(&SchemeId3::bind(&tracking, &meta).unwrap(), &ann).unwrap();
+        let m_ok = SchemeId3::scan(&scanner, &ann).unwrap();
         assert_eq!(m_z.stealth_address, m_ok.stealth_address);
         assert_eq!(m_z.shared_secret, m_ok.shared_secret);
         assert!(SchemeId3::spend_key(&master, &m_z).is_ok());
@@ -743,6 +772,19 @@ mod tests {
         assert_ne!(
             rejected_ok, rejected_z,
             "different z values must produce different implicit-rejection secrets"
+        );
+
+        // Reusing a key by `ek` alone would pass the valid payment above.
+        let ss_z = payment_secret(&scanner_z, &ann.epk, &foreign_ct).unwrap();
+        assert_ne!(
+            ss_z,
+            payment_secret(&scanner, &ann.epk, &foreign_ct).unwrap()
+        );
+        let cloned = scanner_z.clone();
+        drop(scanner_z);
+        assert_eq!(
+            payment_secret(&cloned, &ann.epk, &foreign_ct).unwrap(),
+            ss_z
         );
     }
 
@@ -848,9 +890,10 @@ mod tests {
         let (meta, master, tracking) = SchemeId3::keygen(&seed128()).unwrap();
         let scanner = SchemeId3::bind(&tracking, &meta).unwrap();
         let (recomputed, _) = MlKem1024::keygen(&tracking.kem_seed).unwrap();
-        assert_eq!(scanner.ek, recomputed);
+        assert_eq!(scanner.dk.encapsulation_key(), recomputed);
         assert_eq!(
-            scanner.ek, meta.ek,
+            scanner.dk.encapsulation_key(),
+            meta.ek,
             "and equal to the registry, having been checked"
         );
 

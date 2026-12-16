@@ -199,9 +199,8 @@ An implementation MUST reject a seed of any other length rather than pad or trun
 It MUST be a valid scalar, and key generation MUST fail otherwise.
 - `viewing_ec_seed` is the viewing scalar `viewing_ec`.
 It MUST be a valid scalar, and key generation MUST fail otherwise.
-- `kem_seed` is ML-KEM's `(d, z)`.
-Key generation computes `(ek, dk) = ML-KEM.KeyGen_internal(d, z)`,
-and the tracking key is `(d, z)`.
+- `kem_seed` is the ML-KEM component `(d, z)` of the tracking key.
+Key generation computes `(ek, dk) = ML-KEM.KeyGen_internal(d, z)`.
 
 The three components MUST be generated independently of one another.
 Each MUST be either drawn from a cryptographically secure random number generator (CSPRNG)
@@ -308,7 +307,8 @@ match (stealthAddress, ss)
 The combiner takes `viewing_pk_ec` and `ek` from the registered meta-address.
 Before scanning, a scanner SHOULD recompute `viewing_ec·G` and `ek` from the tracking key
 and compare them with the registered values.
-Otherwise a corrupted tracking key fails silently.
+For the same tracking key, it MAY reuse `viewing_pk_ec`, `ek` and the expanded `dk` across announcements.
+The `dk` MUST correspond to the full pair `(d, z)`, since `ek` alone does not bind `z`.
 
 The address comparison decides correctness of matching.
 The one-byte view tag only lets a scanner skip the offset,
@@ -387,12 +387,8 @@ or when `address(stealth_sk·G)` differs from `stealthAddress`.
 This is the check of Section 2.6,
 and the reason ERC-5564 passes `stealthAddress` in.
 
-`checkStealthAddress` receives no meta-address,
-so it cannot compare the recomputed `viewing_pk_ec` and `ek` with the registered ones (Section 2.5),
-and a corrupted `viewingKey` returns `false` for every announcement.
-A wallet that scans with it SHOULD make that comparison once before scanning.
-`viewingKey` is the same on every call,
-so an implementation MAY compute `viewing_pk_ec`, `ek` and the expanded `dk` once and reuse them.
+`checkStealthAddress` receives no meta-address, so the wallet SHOULD perform the
+comparison in Section 2.5 before scanning and whenever the tracking key or meta-address changes.
 
 ### 3. Wire format
 
