@@ -15,7 +15,7 @@ use crate::{
     stealth_address_from_secret,
 };
 use pqsa_core::{Bytes32, Error, StealthScheme, VIEW_TAG_BYTES};
-use pqsa_kem::{Kem, MlKem1024, MlKem1024DecapsulationKey};
+use pqsa_kem::{MlKem1024, MlKem1024DecapsulationKey};
 use zeroize::Zeroizing;
 
 /// `viewingKey` length: the tracking key `viewing_ec ‖ d ‖ z`. §2.1.

@@ -19,7 +19,7 @@ const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", 
 const SECTION_2_CASES: &[&str] = &[
     "V3-01", "V3-02", "V3-02a", "V3-03", "V3-04", "V3-05", "V3-06", "V3-06a", "V3-06b", "V3-07",
     "V3-08", "V3-08a", "V3-09", "V3-10", "V3-11", "V3-12", "V3-13", "V3-14", "V3-15", "V3-16",
-    "V3-17", "V3-18", "V3-19",
+    "V3-17", "V3-18", "V3-19", "V3-20",
 ];
 
 fn parse(raw: &str) -> Value {
@@ -1104,4 +1104,68 @@ fn v3_19_an_ek_failing_the_key_check_is_an_error() {
         Err(Error::Kem)
     );
     erc5564::generate_stealth_address(&good_bytes).expect("a valid ek encapsulates");
+}
+
+#[test]
+fn v3_20_payments_from_seed() {
+    let v = row(section_2(), "V3-20");
+    let seeds = obj(v, "given").as_object().expect("seeds by tcId");
+    let expect = obj(v, "expect");
+    assert_eq!(seeds.len(), 5);
+    assert_eq!(
+        expect.as_object().expect("payments by tcId").len(),
+        seeds.len()
+    );
+    for (id, given) in seeds {
+        check_payment_from_seed(given, obj(expect, id));
+    }
+}
+
+fn check_payment_from_seed(given: &Value, expect: &Value) {
+    let wire = obj(expect, "announcement");
+    let (meta, master, tracking) = SchemeId3::keygen(&hx(given, "keygen_seed")).unwrap();
+    let registered = SchemeId3::meta_to_bytes(&meta);
+    assert_eq!(registered, hx(expect, "meta_address"));
+    let viewing_key = hx(expect, "tracking");
+    let spending_key = b32(expect, "master");
+    assert_eq!(
+        tracking.viewing_ec_seed.as_ref().unwrap().as_slice(),
+        &viewing_key[..32]
+    );
+    assert_eq!(tracking.kem_seed.as_slice(), &viewing_key[32..]);
+    assert_eq!(*master.spending_seed, spending_key);
+
+    let recipient = SchemeId3::meta_from_bytes(&registered).unwrap();
+    let sent = SchemeId3::announce(&recipient, &hx(given, "announce_seed")).unwrap();
+    let (addr, ephemeral, metadata) = SchemeId3::announcement_to_bytes(&sent);
+    assert_eq!(addr, address(wire, "stealthAddress"));
+    assert_eq!(ephemeral, hx(wire, "ephemeralPubKey"));
+    assert_eq!(metadata, hx(wire, "metadata"));
+
+    let ann = SchemeId3::announcement_from_bytes(&addr, &ephemeral, &metadata).unwrap();
+    let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, ann.ct()).unwrap();
+    assert_eq!(*ss_pq, b32(expect, "ss_pq"));
+    let scanner = SchemeId3::bind(&tracking, &recipient).unwrap();
+    let found = SchemeId3::scan(&scanner, &ann).expect("the payment matches");
+    assert_eq!(SchemeId3::match_address(&found), addr);
+    assert_eq!(*found.shared_secret, b32(expect, "ss"));
+    let key = SchemeId3::spend_key(&master, &found).unwrap();
+    assert_eq!(key.expose_secret(), &b32(expect, "stealth_sk"));
+    let pk = pqsa_ec::public_point(key.expose_secret()).unwrap();
+    assert_eq!(pqsa_ec::address_of(&pk), addr);
+
+    let check = |a| {
+        erc5564::check_stealth_address(a, &ephemeral, &viewing_key, recipient.spending.as_bytes())
+    };
+    let compute = |a| erc5564::compute_stealth_key(a, &ephemeral, &viewing_key, &spending_key);
+    assert_eq!(check(&addr), Ok(true));
+    assert_eq!(compute(&addr).unwrap().expose_secret(), key.expose_secret());
+
+    // Only the announced address changes. The original view tag still matches.
+    let mut wrong = addr;
+    wrong[19] ^= 1;
+    let other = SchemeId3::announcement_from_bytes(&wrong, &ephemeral, &metadata).unwrap();
+    assert!(SchemeId3::scan(&scanner, &other).is_none());
+    assert_eq!(check(&wrong), Ok(false));
+    assert_eq!(compute(&wrong).unwrap_err(), Error::MasterKeyMismatch);
 }

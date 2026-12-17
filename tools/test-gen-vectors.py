@@ -219,7 +219,7 @@ def main() -> int:
 
     print("\nevery KEM value traces to the vendored file")
     root = tree(plan_of(**{"1": [], "2": ["V3-03", "V3-06a", "V3-08", "V3-14", "V3-17",
-                                         "V3-18", "V3-19"]}))
+                                         "V3-18", "V3-19", "V3-20"]}))
     run(root)
     acvp = {}
     for mode in ("keyGen", "encapDecap"):
@@ -233,6 +233,13 @@ def main() -> int:
     # FIPS 203's expanded dk carries ek at [1536:3104]; V3-14 and V3-17 take it from there.
     known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
     known |= {x["ek"] for x in acvp["encapsulationKeyCheck"]}
+    tr1 = json.loads((root / "crates/kem/tests/acvp/encapDecap-tr1.json").read_bytes())
+    group, = [g for g in tr1["testGroups"] if g["tgId"] == 5]
+    case("V3-20 uses NIST's ML-KEM-1024 seed decapsulation group",
+         (tr1["revision"], group["parameterSet"], group["function"], group["keyFormat"]),
+         ("FIPS203-tr1", "ML-KEM-1024", "decapsulation", "seed"))
+    valid = {str(x["tcId"]): x for x in group["tests"] if x["reason"] == "valid decapsulation"}
+    known |= {x[k] for x in valid.values() for k in ("ek", "c")}
     known = {value.lower() for value in known}
     body = json.loads((root / "vectors/section-2.json").read_text())["vectors"]
     # V3-14 must reach the tag check rather than skip on the old 33-byte wire shape.
@@ -247,6 +254,26 @@ def main() -> int:
          len(bytes.fromhex(ann14["metadata"])), 1)
     case("V3-14 supplies the announced address",
          len(bytes.fromhex(ann14["stealthAddress"])), 20)
+
+    # FIPS203 and tr1 reuse tcId 96 for different ciphertexts.
+    indexed = gv.tier1(root)
+    case("V3-17 and the seed group keep their own tcId 96",
+         (indexed["decapsulation"][96]["reason"], indexed["seedDecapsulation"][96]["reason"]),
+         ("valid decapsulation", "modified ciphertext"))
+
+    given, expect = body["V3-20"]["given"], body["V3-20"]["expect"]
+    case("V3-20 covers all valid seed cases", sorted(given), sorted(valid))
+    case("V3-20 has one payment per seed", sorted(expect), sorted(valid))
+    for tc_id, seed in valid.items():
+        payment = expect[tc_id]
+        case(f"V3-20 tcId {tc_id} uses the same d and z", given[tc_id]["keygen_seed"][2 * 64:],
+             (seed["d"] + seed["z"]).lower())
+        case(f"V3-20 tcId {tc_id} registers the same ek",
+             payment["meta_address"][2 * 66:], seed["ek"].lower())
+        case(f"V3-20 tcId {tc_id} announces the same ciphertext",
+             payment["announcement"]["ephemeralPubKey"][2 * 33:], seed["c"].lower())
+        case(f"V3-20 tcId {tc_id} uses the same shared secret", payment["ss_pq"], seed["k"].lower())
+
     # Any 1568-byte hex string in the output must be one NIST published, and so must
     # the ct in a 1601-byte ephemeralPubKey and the ek in a 1634-byte meta-address. A
     # synthesised ciphertext is the one artifact this generator must never produce. Each

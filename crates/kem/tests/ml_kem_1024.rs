@@ -1,7 +1,7 @@
 //! Public seed-wrapper checks. These round trips are not independent known-answer tests.
 
 use pqsa_core::Error;
-use pqsa_kem::{Kem, MlKem1024, MlKem1024DecapsulationKey};
+use pqsa_kem::{MlKem1024, MlKem1024DecapsulationKey};
 
 #[test]
 fn deterministic_encapsulation_and_seed_decapsulation() {
@@ -40,10 +40,12 @@ fn random_encapsulation_round_trips_and_is_fresh() {
     assert_eq!(MlKem1024::decapsulate(&dk_seed, &ct_a).unwrap(), ss_a);
     assert_eq!(MlKem1024::decapsulate(&dk_seed, &ct_b).unwrap(), ss_b);
     assert_ne!(ct_a, ct_b, "a repeated ciphertext means a repeated m");
-    assert!(matches!(
-        MlKem1024::encapsulate_random(&ek[..1567]),
-        Err(Error::Kem)
-    ));
+    for len in [1184, 1567] {
+        assert!(matches!(
+            MlKem1024::encapsulate_random(&ek[..len]),
+            Err(Error::Kem)
+        ));
+    }
 }
 
 #[test]

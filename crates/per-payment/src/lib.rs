@@ -32,7 +32,7 @@ use pqsa_core::{
     reject_if_spending_key_is_delegated,
 };
 use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem1024, MlKem1024DecapsulationKey};
+use pqsa_kem::{MlKem1024, MlKem1024DecapsulationKey};
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;

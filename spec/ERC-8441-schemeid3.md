@@ -313,7 +313,11 @@ The `dk` MUST correspond to the full pair `(d, z)`, since `ek` alone does not bi
 The address comparison decides correctness of matching.
 The one-byte view tag only lets a scanner skip the offset,
 the point arithmetic and the address hash for 255 of 256 foreign announcements.
-Decapsulation never fails, so a scanner MUST NOT treat a successful decapsulation as a match.
+For well-formed inputs, decapsulation returns a 32-byte value even for an unintended ciphertext,
+so a scanner MUST NOT treat that output alone as a match.
+For honestly generated keys and ciphertexts,
+[FIPS 203, Section 3.2, Table 1](https://doi.org/10.6028/NIST.FIPS.203)
+estimates ML-KEM-1024's shared-secret mismatch probability at `2^(-174.8)`.
 
 The view tag is a function of `ss`,
 so it cannot be checked before both the ECDH and the decapsulation.
@@ -330,7 +334,8 @@ A scanner SHOULD deduplicate matches by stealth address.
 stealth_sk = (spending_sk + H(ss)) mod n
 ```
 
-The recipient SHOULD check that `stealth_sk·G` gives the matched address before using the key.
+Before using or returning the key, the recipient MUST check that
+`address(stealth_sk·G)` equals the announced `stealthAddress`.
 
 A one-time key and its `ss` together give the master spending key:
 `spending_sk = (stealth_sk - H(ss)) mod n`.
@@ -348,7 +353,6 @@ so handing it any one-time key hands it the master key.
 | view tag mismatch | skip |
 | `H(ss)` fails its range check (Section 1) | skip |
 | announced `stealthAddress` differs from the derived address | skip |
-| decapsulation "fails" | cannot happen, because the 1601-byte check fixes `ct` at 1568 bytes, `dk` is expanded from the scanner's own `(d, z)`, and ML-KEM rejects implicitly |
 | keygen seed not 128 bytes | error, at key generation |
 | `spending_seed` or `viewing_ec_seed` not a valid scalar | error, at key generation |
 | `spending_seed` equal to `viewing_ec_seed`, `d` or `z` | error, at key generation |
@@ -566,7 +570,7 @@ and, where a mistake is likely, the wrong output it distinguishes.
 | file | rows | what it pins |
 |---|---|---|
 | [`vectors/section-1.json`](../vectors/section-1.json) | 6 | Section 1: the offset, its range check, byte order and the view tag |
-| [`vectors/section-2.json`](../vectors/section-2.json) | 23 | Section 2: keys and seeds, the meta-address and its encapsulation key check, the combiner and its bindings, the stealth key pair and its address, the wire mapping, and what counts as a skip |
+| [`vectors/section-2.json`](../vectors/section-2.json) | 24 | Section 2: keys and seeds, the meta-address and its encapsulation key check, the combiner and its bindings, the stealth key pair and its address, the wire mapping, and what counts as a skip |
 
 The `V3-` prefix identifies `schemeId` 3 vectors.
 `V1-06` was withdrawn when counter-based offset retries were removed; the remaining vector identifiers are retained.
@@ -574,6 +578,10 @@ The `V3-` prefix identifies `schemeId` 3 vectors.
 ML-KEM-1024 values come from NIST's Automated Cryptographic Validation Protocol (ACVP) test data for FIPS 203,
 pinned in [the ACVP source manifest](../crates/kem/tests/acvp/SHA256SUMS).
 Every other value follows from this document.
+
+V3-20 follows each payment from the recipient's seed to the one-time spending key.
+Its inputs and outputs are indexed by `tcId` from ACVP FIPS203-tr1 group 5.
+For each valid ciphertext, FIPS 203 Algorithm 18, step 5 recovers the sender's `m`.
 
 Three conventions apply to the vectors:
 
@@ -676,7 +684,8 @@ and the previous subsection explains why the tracking key becomes a spending cap
 ### One-time key and `ss`
 
 A leaked one-time key together with its `ss` yields the master spending key.
-A leaked one-time key alone yields nothing.
+A leaked one-time key gives control of that stealth account.
+By itself, it does not reveal the master spending key.
 This follows from ERC-5564's additive derivation and is not new here.
 
 ### Sender randomness

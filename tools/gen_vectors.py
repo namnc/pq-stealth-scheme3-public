@@ -14,14 +14,8 @@ code it validates tests self-consistency and nothing else. So it imports `tools/
 list of ids can emit a set that disagrees with the plan and report success, and the plan is what
 the author reads.
 
-THE ML-KEM SUBSTITUTION, AND WHAT IT COSTS. The plan assumed the generator would use "one
-ML-KEM library". None is installed and writing one is a project rather than a task -- 600-plus
-lines of NTT and sampling, and a second unreviewed KEM in the tree. So this consumes NIST ACVP
-`(d, z) -> ek` and `(ek, m) -> (c, k)` tuples instead, which is what the tier split already says.
-
-ACVP's keyGen and encapsulation cases use different keys, so the surviving vectors use only
-combinations directly supported by published tuples. The generator fails if the plan names a
-row it cannot build; it never emits placeholders.
+ACVP's keyGen and encapsulation groups use different keys. The FIPS203-tr1 seed
+decapsulation cases supply the seed, public key, ciphertext and shared secret together.
 """
 
 from __future__ import annotations
@@ -38,7 +32,7 @@ import vecprim as vp  # noqa: E402
 
 PLAN = Path("vectors/PLAN.md")
 ACVP = Path("crates/kem/tests/acvp")
-PROJECTIONS = ("keyGen.json", "encapDecap.json")
+PROJECTIONS = ("keyGen.json", "encapDecap.json", "encapDecap-tr1.json")
 
 # The plan groups this generator builds, in emission order. Every invocation builds all of
 # them: there is no partial run, which is what lets the manifest be REPLACED rather than
@@ -132,7 +126,7 @@ def not_a_fixture(cell: str) -> bool:
 
 
 def tier1(root: Path) -> dict:
-    """Read ML-KEM-1024 directly from the same NIST files as pqsa-kem."""
+    """Read the pinned NIST ML-KEM-1024 cases."""
     sources = {}
     cases = {"sources": sources}
     for filename in PROJECTIONS:
@@ -142,6 +136,11 @@ def tier1(root: Path) -> dict:
         for group in doc["testGroups"]:
             if group["parameterSet"] == "ML-KEM-1024":
                 operation = group.get("function", doc["mode"])
+                # Revisions reuse tcIds. Only the seed group feeds Scheme 3 from tr1.
+                if doc["revision"] == "FIPS203-tr1":
+                    if operation != "decapsulation" or group["keyFormat"] != "seed":
+                        continue
+                    operation = "seedDecapsulation"
                 rows = cases.setdefault(operation, {})
                 for case in group["tests"]:
                     tc_id = case["tcId"]
@@ -240,12 +239,77 @@ def group_1() -> dict[str, dict]:
 
 
 def expanded_ek(case: dict) -> bytes:
-    """Check the FIPS 203 expanded key layout for V3-14 and V3-17."""
+    """Check the FIPS 203 expanded key layout."""
     dk = bytes.fromhex(case["dk"])
     ek = bytes.fromhex(case["ek"])
     assert len(dk) == 3168 and dk[1536:3104] == ek, "wrong embedded ek"
     assert hashlib.sha3_256(ek).digest() == dk[3104:3136], "wrong H(ek)"
     return ek
+
+
+def seed_payments(cases: dict) -> dict:
+    """V3-20 covers every valid ML-KEM-1024 seed decapsulation in FIPS203-tr1."""
+    # NIST omits m. FIPS 203 Algorithm 18, step 5 gives m = K-PKE.Decrypt(dk[:1536], c).
+    messages = {
+        85: "703db106f6d4fb287a35bd5edbf9be235c567f4db53f6f087946e30ef1a1fc50",
+        88: "e46c088da82d4c31f364ca3ef98e9fa723fb8f54f4dafc378a6a48115841341c",
+        90: "beb0d2698524adeab5a78c00d9c4ab514579ba81dfff034cf88a6cee85b3e9a2",
+        93: "ed22107597ff931d6ac2601e58152824c4c6c6a09d0aa4cfcb4b4a6ee505c260",
+        98: "987ee6980444e63a6be407e29c087b50cbc94255f25adeb50da8858049546447",
+    }
+    valid = {i: c for i, c in cases.items() if c["reason"] == "valid decapsulation"}
+    if not valid or valid.keys() != messages.keys():
+        raise ValueError("V3-20: update m for the valid NIST seed decapsulation cases")
+
+    # Distinct bytes make a reversed scalar or swapped seed halves visible.
+    spending = bytes(range(32))
+    viewing = bytes(range(32, 64))
+    spending_sk = int.from_bytes(spending, "big")
+    spending_pk = vp.mul(spending_sk)
+    viewing_pk = vp.mul(int.from_bytes(viewing, "big"))
+    viewing_pk_ec = vp.encode_compressed(viewing_pk)
+    given, expect = {}, {}
+    for tc_id, case in valid.items():
+        ek = expanded_ek(case)
+        ct = bytes.fromhex(case["c"])
+        ss_pq = bytes.fromhex(case["k"])
+        m = bytes.fromhex(messages[tc_id])
+        if hashlib.sha3_512(m + hashlib.sha3_256(ek).digest()).digest()[:32] != ss_pq:
+            raise ValueError(f"V3-20 tcId {tc_id}: m and ek do not give NIST's shared secret")
+
+        tracking = viewing + bytes.fromhex(case["d"] + case["z"])
+        esk = bytes(range(tc_id, tc_id + 32))
+        ephemeral = int.from_bytes(esk, "big")
+        epk = vp.encode_compressed(vp.mul(ephemeral))
+        ss_ec = vp.mul(ephemeral, viewing_pk)[0].to_bytes(32, "big")
+        ss = hashlib.sha3_256(DS_HYBRID + ss_ec + ss_pq + epk + ct + viewing_pk_ec + ek).digest()
+        offset = vp.h_of_ss(ss)[1]
+        stealth_pk = vp.add(spending_pk, vp.mul(offset))
+        stealth_sk = (spending_sk + offset) % vp.N
+        assert vp.mul(stealth_sk) == stealth_pk
+        given[tc_id] = {
+            "keygen_seed": hx(spending + tracking),
+            "announce_seed": hx(esk + m),
+        }
+        expect[tc_id] = {
+            "meta_address": hx(vp.encode_compressed(spending_pk) + viewing_pk_ec + ek),
+            "tracking": hx(tracking),
+            "master": hx(spending),
+            "ss_pq": hx(ss_pq),
+            "announcement": {"stealthAddress": hx(vp.address_of(stealth_pk)),
+                             "ephemeralPubKey": hx(epk + ct), "metadata": hx(vp.view_tag(ss))},
+            "ss": hx(ss),
+            "stealth_sk": f"{stealth_sk:064x}",
+        }
+    return {
+        "claim": "the recipient finds each announced payment and derives the key for its address",
+        "source": "ACVP FIPS203-tr1 group 5, indexed by tcId. FIPS 203 Algorithm 18, step 5 "
+                  "gives the last 32 bytes of announce_seed.",
+        "given": given,
+        "expect": expect,
+        "wrong": {"note": "Changing only stealthAddress leaves the tag intact. The scanner "
+                          "must skip the announcement and computeStealthKey must fail."},
+    }
 
 
 def group_2(t1: dict) -> dict[str, dict]:
@@ -773,6 +837,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "either: the payment goes to a stealth address nobody "
                                     "can find"}}
 
+    v["V3-20"] = seed_payments(t1["seedDecapsulation"])
     return v
 
 

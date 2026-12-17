@@ -33,7 +33,7 @@ meta-addresses and skips their announcements.
 | `spec/ERC-8441-schemeid3.md` | Scheme 3 specification for this branch |
 | `crates/core` | the `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
-| `crates/kem` | ML-KEM-768 and ML-KEM-1024 over `ml-kem`, checked against NIST's ACVP cases |
+| `crates/kem` | ML-KEM-1024 over `ml-kem`, checked against NIST's ACVP cases |
 | `crates/per-payment` | the scheme itself, and ERC-5564's three methods for it (`erc5564`) |
 | `vectors/` | the fixtures saying what each row pins and which wrong output it distinguishes |
 | `harness/` | the gas harnesses: real transactions against a real node, with their receipts |
@@ -65,20 +65,18 @@ compare the Rust implementation with vectors generated independently by
 Both the generator and the Rust tests read the ML-KEM-1024 cases directly from
 the pinned NIST files. The vectors use keyGen case 51, encapsulation cases
 51 and 52, decapsulation cases 96 and 97, and key checks 156 and 158.
+V3-20 checks a complete payment for each valid ML-KEM-1024 seed decapsulation
+in [FIPS203-tr1 group 5](crates/kem/tests/acvp/encapDecap-tr1.json).
 
-The fixed ML-KEM-768 cases in `vectors/tier1/` remain regression tests for
-`pqsa-kem`. All 26 cases and both source file checksums match [NIST revision 975de31](https://github.com/usnistgov/ACVP-Server/tree/975de31eb83d87039ec88934fdc47d8c312b892d/gen-val/json-files).
-
-For ML-KEM-768 and ML-KEM-1024, `pqsa-kem` reads two unmodified NIST ACVP files
-from [tests/acvp](crates/kem/tests/acvp). [SHA256SUMS](crates/kem/tests/acvp/SHA256SUMS)
-records the source revision, checksums and case IDs. These tests exercise key
-generation, encapsulation and encapsulation key validation through the public API.
-NIST supplies expanded keys for decapsulation, so those cases test RustCrypto directly.
-Separate round trips exercise the public 64-byte seed API.
+`pqsa-kem` runs all 167 ML-KEM-1024 cases in the three unmodified NIST ACVP files
+under [tests/acvp](crates/kem/tests/acvp). [SHA256SUMS](crates/kem/tests/acvp/SHA256SUMS)
+records the source revision, checksums and case IDs. The 15 seed decapsulations
+check both the public API and the scanner against NIST's expected secret, including
+implicit rejection. Expanded key checks and decapsulations use RustCrypto directly.
 
 The [daily workflow](.github/workflows/ml-kem-acvp.yml) tests the pinned revision and
-retests both parameter sets in the runner checkout if either upstream file changed.
-It reports added, removed and modified cases. To update the snapshot, review both
+retests ML-KEM-1024 in the runner checkout when its upstream cases change.
+It reports added, removed and modified cases. To update the snapshot, review all three
 files from a single NIST commit and update `SHA256SUMS` with them. Regenerate
 the Scheme 3 fixtures with `python3 tools/gen_vectors.py` and review the diff.
 

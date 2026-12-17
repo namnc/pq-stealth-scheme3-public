@@ -1,4 +1,4 @@
-name: ML-KEM-768 and ML-KEM-1024 ACVP
+name: ML-KEM-1024 ACVP
 
 on:
   schedule:
@@ -34,13 +34,13 @@ jobs:
           def inventory(data):
               doc = json.loads(data)
               return {
-                  (group["parameterSet"], group.get("function", doc["mode"]), case["tcId"]): case
+                  (group.get("function", doc["mode"]), group.get("keyFormat"), case["tcId"]): case
                   for group in doc["testGroups"]
-                  if group["parameterSet"] in ("ML-KEM-768", "ML-KEM-1024")
+                  if group["parameterSet"] == "ML-KEM-1024"
                   for case in group["tests"]
               }
 
-          # Resolve the branch once so both files come from the same revision.
+          # Resolve the branch once so all files come from the same revision.
           repo = "usnistgov/ACVP-Server"
           with urlopen(f"https://api.github.com/repos/{repo}/commits/master", timeout=30) as response:
               revision = json.load(response)["sha"]
@@ -50,25 +50,26 @@ jobs:
           base = f"https://raw.githubusercontent.com/{repo}/{revision}/gen-val/json-files"
           pinned = Path("SHA256SUMS").read_text().splitlines()[0].removeprefix("# ")
           changes = []
-          for mode in ("keyGen", "encapDecap"):
-              path = Path(f"{mode}.json")
+          for mode, suffix in (("keyGen", ""), ("encapDecap", ""), ("encapDecap", "-tr1")):
+              path = Path(f"{mode}{suffix}.json")
               old = path.read_bytes()
-              with urlopen(f"{base}/ML-KEM-{mode}-FIPS203/internalProjection.json", timeout=30) as response:
+              url = f"{base}/ML-KEM-{mode}-FIPS203{suffix}/internalProjection.json"
+              with urlopen(url, timeout=30) as response:
                   new = response.read()
-              if new != old:
-                  before, after = inventory(old), inventory(new)
+              before, after = inventory(old), inventory(new)
+              if before != after:
                   added = len(after.keys() - before.keys())
                   removed = len(before.keys() - after.keys())
                   changed = sum(before[k] != after[k] for k in before.keys() & after.keys())
-                  changes.append(f"- {mode}: {added} added, {removed} removed, {changed} changed in place")
+                  changes.append(f"- {path}: {added} added, {removed} removed, {changed} changed in place")
                   path.write_bytes(new)
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               print(f"[Pinned]({pinned}) · [Upstream](https://github.com/{repo}/tree/{revision})\n", file=summary)
-              print("\n".join(changes) or "Both NIST files match.", file=summary)
+              print("\n".join(changes) or "All ML-KEM-1024 cases match.", file=summary)
           if changes:
               with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                   print("changed=true", file=output)
-      - name: Test both parameter sets against updated NIST vectors
+      - name: Test ML-KEM-1024 against updated NIST vectors
         if: steps.upstream.outputs.changed == 'true'
         run: cargo test -p pqsa-kem --locked

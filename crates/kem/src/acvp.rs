@@ -1,21 +1,60 @@
-//! Fixed ML-KEM-768 regression cases from `vectors/tier1/ml-kem-768-acvp.json`.
-//! The `upstream` tests read both parameter sets from NIST files in `tests/acvp/`.
+//! ML-KEM-1024 cases from NIST. See `tests/acvp/SHA256SUMS` for the source revision.
 
-mod upstream;
-
-use super::*;
-use ml_kem::kem::Kem as MlKemTrait;
-use ml_kem::{Decapsulate, MlKem768 as MlKem768Params};
+use crate::{MlKem1024, MlKem1024DecapsulationKey};
+use ml_kem::{Decapsulate, DecapsulationKey1024};
+use pqsa_core::Error;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-const ACVP_JSON: &str = include_str!("../../../vectors/tier1/ml-kem-768-acvp.json");
+static KEYGEN: LazyLock<Value> = LazyLock::new(|| projection("keyGen", "FIPS203"));
+static ENCAP_DECAP: LazyLock<Value> = LazyLock::new(|| projection("encapDecap", "FIPS203"));
+static TR1: LazyLock<Value> = LazyLock::new(|| projection("encapDecap", "FIPS203-tr1"));
 
-fn acvp() -> &'static Value {
-    static DOC: OnceLock<Value> = OnceLock::new();
-    DOC.get_or_init(|| {
-        serde_json::from_slice(ACVP_JSON.as_bytes()).expect("vendored ACVP file is JSON")
-    })
+fn projection(mode: &str, revision: &str) -> Value {
+    let suffix = revision.strip_prefix("FIPS203").unwrap();
+    let path = format!("tests/acvp/{mode}{suffix}.json");
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let doc: Value = serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert_eq!(doc["algorithm"], "ML-KEM");
+    assert_eq!(doc["revision"], revision);
+    assert_eq!(doc["mode"], mode);
+    doc
+}
+
+// NIST can renumber cases or reuse a tcId with different inputs between revisions.
+fn cases<'a>(doc: &'a Value, operation: &str) -> BTreeMap<u64, &'a Value> {
+    let mut rows = BTreeMap::new();
+    for group in doc["testGroups"].as_array().expect("ACVP testGroups") {
+        if group["parameterSet"] != "ML-KEM-1024" {
+            continue;
+        }
+        // Both tr1 decapsulation groups carry d, z and dk. Only keyFormat selects the input.
+        let function = group
+            .get("function")
+            .unwrap_or(&doc["mode"])
+            .as_str()
+            .unwrap();
+        let kind = match (function, group["keyFormat"].as_str()) {
+            ("decapsulation", Some("seed")) => "seedDecapsulation",
+            ("decapsulation" | "decapsulationKeyCheck", Some("expanded"))
+            | ("encapsulation" | "encapsulationKeyCheck", Some("none")) => function,
+            (_, None) if doc["revision"] == "FIPS203" => function,
+            other => panic!("unsupported ACVP group {other:?}"),
+        };
+        if kind != operation {
+            continue;
+        }
+        for case in group["tests"].as_array().expect("ACVP tests") {
+            let id = case["tcId"].as_u64().expect("every ACVP case has tcId");
+            assert!(
+                rows.insert(id, case).is_none(),
+                "ML-KEM-1024 {operation}: duplicate tcId {id}"
+            );
+        }
+    }
+    assert!(!rows.is_empty(), "ML-KEM-1024 {operation}: no ACVP cases");
+    rows
 }
 
 fn hx(v: &Value, key: &str) -> Vec<u8> {
@@ -26,19 +65,6 @@ fn hx(v: &Value, key: &str) -> Vec<u8> {
     hex::decode(s).unwrap_or_else(|e| panic!("{key}: {e}"))
 }
 
-fn cases(key: &str) -> &'static [Value] {
-    acvp()
-        .get(key)
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("ACVP section {key}"))
-}
-
-fn tc_id(v: &Value) -> u64 {
-    v.get("tcId")
-        .and_then(Value::as_u64)
-        .expect("every ACVP case has tcId")
-}
-
 fn keygen_dz(case: &Value) -> Vec<u8> {
     let mut dz = hx(case, "d");
     dz.extend_from_slice(&hx(case, "z"));
@@ -46,194 +72,130 @@ fn keygen_dz(case: &Value) -> Vec<u8> {
 }
 
 #[test]
-fn secret_types_zeroize_on_drop() {
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-    fn assert_zeroize_on_drop_type<T: zeroize::ZeroizeOnDrop>() {}
-    assert_zeroize_on_drop_type::<<MlKem768Params as MlKemTrait>::DecapsulationKey>();
-    let (ek, seed) = MlKem768::keygen(&keygen_dz(&cases("keygen")[0])).unwrap();
-    let (ct, ss) = MlKem768::encapsulate(&ek, &[0x33; 32]).unwrap();
-    assert_zeroize_on_drop(&seed);
-    assert_zeroize_on_drop(&ss);
-    assert_zeroize_on_drop(&MlKem768::decapsulate(&seed, &ct).unwrap());
-    assert_zeroize_on_drop(&MlKem768::encapsulate_random(&ek).unwrap().1);
-}
-
-/// `KeyGen_internal(d, z)` for every vendored keyGen case; `ek` compared in full.
-#[test]
-fn acvp_keygen_matches_nist() {
-    let rows = cases("keygen");
-    assert!(!rows.is_empty(), "the vendored file carries keyGen cases");
-    for case in rows {
+fn keygen_matches_nist() {
+    for (id, case) in cases(&KEYGEN, "keyGen") {
         let dz = keygen_dz(case);
-        let (ek, dk_seed) =
-            MlKem768::keygen(&dz).unwrap_or_else(|_| panic!("tcId {}", tc_id(case)));
+        let (ek, dk_seed) = MlKem1024::keygen(&dz).unwrap_or_else(|e| panic!("tcId {id}: {e}"));
+        assert_eq!(dk_seed.as_slice(), dz, "tcId {id}: seed");
+        assert_eq!(ek, hx(case, "ek"), "tcId {id}: full ek");
+    }
+}
+
+#[test]
+#[allow(deprecated)] // NIST keyGen cases include the expanded dk.
+fn scanner_key_matches_nist() {
+    use ml_kem::ExpandedKeyEncoding;
+
+    for (id, case) in cases(&KEYGEN, "keyGen") {
+        let key = MlKem1024DecapsulationKey::from_seed(&keygen_dz(case))
+            .unwrap_or_else(|e| panic!("tcId {id}: {e}"));
+        assert_eq!(key.encapsulation_key(), hx(case, "ek"), "tcId {id}: ek");
         assert_eq!(
-            dk_seed.as_slice(),
-            dz.as_slice(),
-            "tcId {}: dk is the 64-byte seed, not expanded",
-            tc_id(case)
+            key.dk.to_expanded_bytes().as_slice(),
+            hx(case, "dk"),
+            "tcId {id}: full dk"
         );
-        assert_eq!(ek, hx(case, "ek"), "tcId {}: full ek", tc_id(case));
     }
 }
 
-/// `Encaps_internal(ek, m)` for every vendored encapsulation case; `ct` and `ss` in full.
 #[test]
-fn acvp_encaps_matches_nist() {
-    let rows = cases("encapsulation");
-    assert!(!rows.is_empty());
-    for case in rows {
-        let ek = hx(case, "ek");
-        let m = hx(case, "m");
-        let (ct, ss) =
-            MlKem768::encapsulate(&ek, &m).unwrap_or_else(|_| panic!("tcId {}", tc_id(case)));
-        assert_eq!(ct, hx(case, "c"), "tcId {}: full ct", tc_id(case));
-        assert_eq!(ss.as_slice(), hx(case, "k"), "tcId {}: ss", tc_id(case));
-        let again = MlKem768::encapsulate(&ek, &m).expect("deterministic");
-        assert_eq!((ct, ss), again);
+fn encapsulation_matches_nist() {
+    for doc in [&*ENCAP_DECAP, &*TR1] {
+        for (id, case) in cases(doc, "encapsulation") {
+            let (ct, ss) = MlKem1024::encapsulate(&hx(case, "ek"), &hx(case, "m"))
+                .unwrap_or_else(|e| panic!("tcId {id}: {e}"));
+            assert_eq!(ct, hx(case, "c"), "tcId {id}: full ct");
+            assert_eq!(ss.as_slice(), hx(case, "k"), "tcId {id}: ss");
+        }
     }
 }
 
-/// NIST's encapsulation key checks (FIPS 203 §7.2): [`MlKem768::encapsulate`] refuses exactly
-/// the keys NIST says fail. §2.2.
 #[test]
-fn acvp_encapsulation_key_checks_match_nist() {
-    let rows = cases("encapsulation_key_check");
-    assert_eq!(
-        rows.len(),
-        10,
-        "all ten ML-KEM-768 encapsulation key checks"
-    );
-    for case in rows {
-        let passed = case
-            .get("testPassed")
-            .and_then(Value::as_bool)
-            .expect("every key check has testPassed");
-        let got = MlKem768::encapsulate(&hx(case, "ek"), &[0u8; 32]);
-        if passed {
-            assert!(got.is_ok(), "tcId {}: NIST accepts this ek", tc_id(case));
-        } else {
+fn encapsulation_key_checks_match_nist() {
+    for doc in [&*ENCAP_DECAP, &*TR1] {
+        for (id, case) in cases(doc, "encapsulationKeyCheck") {
+            let passed = case["testPassed"].as_bool().expect("ACVP testPassed");
+            let result = MlKem1024::encapsulate(&hx(case, "ek"), &[0; 32]);
+            if passed {
+                assert!(result.is_ok(), "tcId {id}: NIST accepts this ek");
+            } else {
+                assert!(
+                    matches!(result, Err(Error::Kem)),
+                    "tcId {id}: NIST rejects this ek"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(deprecated)] // RustCrypto accepts expanded keys. The public seed API rejects them.
+fn expanded_dk_decapsulation_matches_nist() {
+    use ml_kem::ExpandedKeyEncoding;
+
+    for doc in [&*ENCAP_DECAP, &*TR1] {
+        let revision = doc["revision"].as_str().unwrap();
+        let mut rejections = 0;
+        for (id, case) in cases(doc, "decapsulation") {
+            let dk = hx(case, "dk");
+            let expanded = dk
+                .as_slice()
+                .try_into()
+                .unwrap_or_else(|_| panic!("{revision} tcId {id}: dk length"));
+            let key = DecapsulationKey1024::from_expanded_bytes(expanded)
+                .unwrap_or_else(|_| panic!("{revision} tcId {id}: invalid expanded dk"));
+            let c = hx(case, "c");
+            let ct = ml_kem::Ciphertext::<ml_kem::MlKem1024>::try_from(c.as_slice())
+                .unwrap_or_else(|_| panic!("{revision} tcId {id}: ct length"));
             assert!(
-                matches!(got, Err(Error::Kem)),
-                "tcId {}: NIST rejects this ek",
-                tc_id(case)
+                matches!(MlKem1024::decapsulate(&dk, &c), Err(Error::Malformed)),
+                "{revision} tcId {id}: expanded dk passed to seed API"
             );
+            // A modified ciphertext still has an exact expected shared secret.
+            let ss = key.decapsulate(&ct);
+            assert_eq!(ss.as_slice(), hx(case, "k"), "{revision} tcId {id}: ss");
+            if case["reason"] == "modified ciphertext" {
+                rejections += 1;
+            }
+        }
+        assert!(rejections > 0, "{revision}: no implicit rejection cases");
+    }
+}
+
+#[test]
+#[allow(deprecated)] // NIST checks the H(ek) stored in the expanded key.
+fn decapsulation_key_checks_match_nist() {
+    use ml_kem::ExpandedKeyEncoding;
+
+    for doc in [&*ENCAP_DECAP, &*TR1] {
+        for (id, case) in cases(doc, "decapsulationKeyCheck") {
+            let dk = hx(case, "dk");
+            let expanded = dk.as_slice().try_into().expect("ML-KEM-1024 dk length");
+            let key = DecapsulationKey1024::from_expanded_bytes(expanded);
+            let passed = case["testPassed"].as_bool().expect("ACVP testPassed");
+            assert_eq!(key.is_ok(), passed, "tcId {id}: dk check");
         }
     }
 }
 
-/// NIST decapsulation, including five `modified ciphertext` implicit rejections.
-///
-/// **Not** [`MlKem768::decapsulate`]: ACVP's `dk` is the 2 400-byte expanded form
-/// and those cases do not include `(d, z)`.
 #[test]
-fn nist_expanded_dk_decaps_matches_acvp() {
-    let rows = cases("decapsulation");
-    let mut rejections = 0;
-    for case in rows {
-        let dk = hx(case, "dk");
-        let c = hx(case, "c");
-        let want = hx(case, "k");
-        let reason = case
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        assert_eq!(dk.len(), 2400, "tcId {}: expanded dk", tc_id(case));
-
-        let enc = ml_kem::ExpandedDecapsulationKey::<MlKem768Params>::try_from(dk.as_slice())
-            .unwrap_or_else(|_| panic!("tcId {} expanded key", tc_id(case)));
-        #[allow(deprecated)]
-        let key = <MlKem768Params as MlKemTrait>::DecapsulationKey::from_expanded(&enc)
-            .unwrap_or_else(|_| panic!("tcId {} from_expanded", tc_id(case)));
-        let ct = ml_kem::Ciphertext::<MlKem768Params>::try_from(c.as_slice())
-            .unwrap_or_else(|_| panic!("tcId {} ct", tc_id(case)));
-        let got = key.decapsulate(&ct);
-        assert_eq!(got.as_slice(), want, "tcId {} ({reason})", tc_id(case));
-        if reason == "modified ciphertext" {
-            rejections += 1;
-        }
-    }
-    assert_eq!(rows.len(), 10, "all ten ML-KEM-768 decapsulation cases");
-    assert_eq!(rejections, 5, "five are implicit rejection");
-}
-
-/// Production seed wrapper: encapsulate then [`MlKem768::decapsulate`].
-#[test]
-fn production_decapsulate_round_trips_acvp_key() {
-    let dz = keygen_dz(&cases("keygen")[0]);
-    let (ek, dk_seed) = MlKem768::keygen(&dz).expect("ACVP (d, z)");
-    let m = [0x33u8; 32];
-    let (ct, sender_ss) = MlKem768::encapsulate(&ek, &m).expect("valid ek");
-    let recipient_ss = MlKem768::decapsulate(&dk_seed, &ct).expect("seed API");
-    assert_eq!(sender_ss, recipient_ss);
-}
-
-/// `ML-KEM.Encaps(ek)` decapsulates to the sender's secret, and draws fresh `m` each call.
-#[test]
-fn random_encapsulation_round_trips_and_is_fresh() {
-    let dz = keygen_dz(&cases("keygen")[0]);
-    let (ek, dk_seed) = MlKem768::keygen(&dz).expect("ACVP (d, z)");
-    let (ct_a, ss_a) = MlKem768::encapsulate_random(&ek).expect("valid ek");
-    let (ct_b, ss_b) = MlKem768::encapsulate_random(&ek).expect("valid ek");
-    assert_eq!(MlKem768::decapsulate(&dk_seed, &ct_a).unwrap(), ss_a);
-    assert_eq!(MlKem768::decapsulate(&dk_seed, &ct_b).unwrap(), ss_b);
-    assert_ne!(ct_a, ct_b, "a repeated ciphertext means a repeated m");
-    assert!(MlKem768::encapsulate_random(&[0u8; 1183]).is_err());
-}
-
-/// A well-formed ciphertext for someone else returns a secret, not an error.
-#[test]
-fn decapsulating_a_foreign_ciphertext_does_not_fail() {
-    let dz = keygen_dz(&cases("keygen")[0]);
-    let (_ek_ours, ours) = MlKem768::keygen(&dz).unwrap();
-    let (ek_theirs, theirs) = MlKem768::keygen(&[0x5A; 64]).unwrap();
-    let m = [0x77u8; 32];
-    let (ct, their_ss) = MlKem768::encapsulate(&ek_theirs, &m).unwrap();
-
-    let our_ss =
-        MlKem768::decapsulate(&ours, &ct).expect("implicit rejection: this MUST NOT be an error");
-    let recipient_ss = MlKem768::decapsulate(&theirs, &ct).unwrap();
-    assert_eq!(recipient_ss, their_ss);
-    assert_ne!(our_ss, their_ss);
-    assert_ne!(*our_ss, [0u8; 32]);
-}
-
-/// Wrong lengths are errors. A 2 400-byte expanded `dk` must not be taken as a seed.
-#[test]
-fn wrong_lengths_are_errors() {
-    let dz = keygen_dz(&cases("keygen")[0]);
-    for len in [0, 63, 65, 96, 2400] {
-        assert!(
-            matches!(MlKem768::keygen(&vec![0; len]), Err(Error::Malformed)),
-            "keygen seed length {len}"
-        );
-    }
-    let (ek, dk) = MlKem768::keygen(&dz).unwrap();
-    for len in [0, 31, 33] {
-        assert!(
-            MlKem768::encapsulate(&ek, &vec![0; len]).is_err(),
-            "encapsulation message length {len}"
-        );
-    }
-    for len in [0, 1183, 1185] {
-        assert!(
-            MlKem768::encapsulate(&vec![0; len], &[0; 32]).is_err(),
-            "encapsulation key length {len}"
-        );
-    }
-    for len in [0, 1087, 1089] {
-        assert!(
-            MlKem768::decapsulate(&dk, &vec![0; len]).is_err(),
-            "ciphertext length {len}"
-        );
-    }
-
-    let expanded = hx(&cases("decapsulation")[0], "dk");
-    let ct = hx(&cases("decapsulation")[0], "c");
-    assert_eq!(expanded.len(), 2400);
+fn seed_decapsulation_matches_nist() {
+    let rows = cases(&TR1, "seedDecapsulation");
+    assert!(rows.values().any(|c| c["reason"] == "modified ciphertext"));
     assert!(
-        matches!(MlKem768::decapsulate(&expanded, &ct), Err(Error::Malformed)),
-        "the seed API must reject the expanded form rather than taking a 64-byte prefix"
+        rows.values()
+            .any(|c| c["reason"] == "decrypt pass decapsulation fail")
     );
+    for (id, case) in rows {
+        let seed = keygen_dz(case);
+        let ct = hx(case, "c");
+        let expected = hx(case, "k");
+        let ss = MlKem1024::decapsulate(&seed, &ct).unwrap();
+        assert_eq!(ss.as_slice(), expected, "tcId {id}: seed");
+
+        let key = MlKem1024DecapsulationKey::from_seed(&seed).unwrap();
+        assert_eq!(key.encapsulation_key(), hx(case, "ek"), "tcId {id}: ek");
+        let ss = key.decapsulate(&ct).unwrap();
+        assert_eq!(ss.as_slice(), expected, "tcId {id}: scanner");
+    }
 }

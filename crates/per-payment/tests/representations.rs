@@ -1,6 +1,6 @@
 //! Tests for the per-payment stealth scheme representation types.
 use pqsa_core::{Error, StealthScheme};
-use pqsa_kem::{Kem, MlKem1024};
+use pqsa_kem::MlKem1024;
 use pqsa_per_payment::erc5564::generate_stealth_address;
 use pqsa_per_payment::{Announcement, EPHEMERAL_PUB_KEY_BYTES, MetaAddress, SchemeId3};
 
