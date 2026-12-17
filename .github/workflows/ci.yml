@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - exp/ml-kem-1024
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: CI checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Run Clippy
+        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run Rust tests
+        run: cargo +stable test --workspace --locked
+      - name: Check Rust documentation
+        run: cargo +stable doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Verify NIST fixtures
+        working-directory: crates/kem/tests/acvp
+        run: sha256sum --check SHA256SUMS
+      - name: Run tooling tests
+        run: python3 tools/run_selftests.py
+      - name: Check generated vectors
+        run: python3 tools/gen_vectors.py --check

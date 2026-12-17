@@ -51,7 +51,13 @@ python3 tools/run_selftests.py
 python3 tools/gen_vectors.py --check
 ```
 
-`run_selftests.py` runs the three `tools/test-*.py` scripts (sizes, vector generator, snapshot and docs). `gen_vectors.py --check` regenerates `vectors/` and compares it to what is committed. `check_measured.py` is included in `run_selftests.py`.
+`run_selftests.py` runs the `tools/test-*.py` scripts for sizes, vectors, snapshots and the NIST workflow. `gen_vectors.py --check` regenerates `vectors/` and compares it to what is committed. `check_measured.py` is included in `run_selftests.py`.
+
+The [CI workflow](.github/workflows/ci.yml) runs on every pull request and on pushes
+to `main` and `exp/ml-kem-1024`. It checks formatting, Clippy, Rust tests and
+documentation, NIST file checksums, tooling tests and generated vectors.
+It uses stable Rust and the committed NIST data. To require these checks before
+merging, add `CI checks` as a required status check in the target branch's rules.
 
 Gas, against a local Anvil node:
 
@@ -74,9 +80,20 @@ records the source revision, checksums and case IDs. The 15 seed decapsulations
 check both the public API and the scanner against NIST's expected secret, including
 implicit rejection. Expanded key checks and decapsulations use RustCrypto directly.
 
-The [daily workflow](.github/workflows/ml-kem-acvp.yml) tests the pinned revision and
+The [weekly NIST workflow](.github/workflows/ml-kem-acvp.yml) runs on Mondays at
+11:00 UTC and can also be started manually. It tests the pinned revision and
 retests ML-KEM-1024 in the runner checkout when its upstream cases change.
-It reports added, removed and modified cases. To update the snapshot, review all three
+It also compares files under NIST's `gen-val/src/` whose paths contain `MLKEM`,
+`ML-KEM` or `ML_KEM`, including the shared implementation, generator and tests.
+New ML-KEM directories under `gen-val/json-files/` are also reported for review.
+This path filter does not track changes confined to general utilities such as SHA-3.
+NIST code is never executed.
+
+A separate job uses GitHub's temporary token with `issues: write` to open an issue
+or update an existing one, including when the updated vectors fail their tests.
+Each report links the NIST revisions, changed cases and source paths, and the workflow run.
+Repeated runs with the same NIST changes leave issues untouched, including closed issues.
+To update the snapshot, review all three
 files from a single NIST commit and update `SHA256SUMS` with them. Regenerate
 the Scheme 3 fixtures with `python3 tools/gen_vectors.py` and review the diff.
 

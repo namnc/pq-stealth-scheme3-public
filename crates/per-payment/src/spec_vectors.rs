@@ -1051,7 +1051,9 @@ fn v3_18_a_non_point_epk_is_a_skip() {
 /// FIPS 203 `ByteDecode_12`: the first coefficient of `ek`'s vector part that is not below `q`.
 fn first_coefficient_at_least_q(ek: &[u8], q: u16) -> Option<(usize, u16)> {
     ek[..1536]
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|b| {
             let (b0, b1, b2) = (u16::from(b[0]), u16::from(b[1]), u16::from(b[2]));
             [b0 | (b1 & 0x0F) << 8, b1 >> 4 | b2 << 4]

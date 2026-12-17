@@ -35,6 +35,9 @@ class ToolSelfTests(unittest.TestCase):
     def test_check_measured(self) -> None:
         self.run_script("test-check-measured.py")
 
+    def test_nist_workflow(self) -> None:
+        self.run_script("test-nist-workflow.py")
+
 
 if __name__ == "__main__":
     unittest.main()
