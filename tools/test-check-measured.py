@@ -117,22 +117,22 @@ def supporting_artifacts(
                 "name": "scheme3_upper_bound",
                 "scheme_id": 3,
                 "kind": "dynamic_field_upper_bound",
-                "meta_address_bytes": 1250,
+                "meta_address_bytes": 1634,
                 "transaction": {
-                    "calldata_bytes": 1380,
+                    "calldata_bytes": 1764,
                     "zero_bytes": 122,
-                    "gas_used": 964_809,
+                    "gas_used": 1_240_319,
                 },
             },
             {
                 "name": "scheme3_real_sample",
                 "scheme_id": 3,
                 "kind": "real_sample",
-                "meta_address_bytes": 1250,
+                "meta_address_bytes": 1634,
                 "transaction": {
-                    "calldata_bytes": 1380,
-                    "zero_bytes": 128,
-                    "gas_used": 964_737,
+                    "calldata_bytes": 1764,
+                    "zero_bytes": 131,
+                    "gas_used": 1_240_211,
                 },
             },
         ],
@@ -156,9 +156,9 @@ def supporting_artifacts(
                 "kind": "real_sample",
                 "transactions": {
                     "announce": {
-                        "calldata_bytes": 1380,
+                        "calldata_bytes": 1860,
                         "zero_bytes": 230,
-                        "gas_used": 69_300,
+                        "gas_used": 88_500,
                     },
                     "fund": {"gas_used": 21_000},
                     "spend": {"gas_used": 21_000},
@@ -328,8 +328,8 @@ def main() -> int:
 
     # And the thing that makes the wide sweep survivable: byte counts are not gas, and the
     # exempt set is read off the size model rather than listed, so this passes without anyone
-    # registering 1 250 anywhere.
-    rc, out = run_with_doc(real, "the registry entry is 1 250 B, and the IKM is 2 402 B.\n")
+    # registering 1 634 anywhere.
+    rc, out = run_with_doc(real, "the registry entry is 1 634 B, and the IKM is 3 266 B.\n")
     case("byte counts from the size model are not treated as gas", rc, 0)
 
     # An ELIDED HEX TAIL: the demo transcripts print long values as head…tail, and a tail
@@ -501,7 +501,7 @@ def main() -> int:
                 "| schemeId | announcement | gas | state |\n"
                 "|---|---|---|---|\n"
                 f"| **1** | 34 B | {a:,} | none |\n"
-                f"| **3** | 1 122 B | {b:,} | none |\n").replace(",", " ")
+                f"| **3** | 1 602 B | {b:,} | none |\n").replace(",", " ")
     rc, out = run_with_audit(real, ladder(gas1, gas3))
     case("a rightly assigned ladder table passes", rc, 0)
     rc, out = run_with_audit(real, ladder(gas3, gas1))
@@ -521,17 +521,17 @@ def main() -> int:
     # swap must be caught in each spelling, not only the fully piped one.
     rc, out = run_with_audit(
         real, ("schemeId | announcement | gas\n---|---|---\n"
-               f"**1** | 34 B | {gas3:,}\n**3** | 1 122 B | {gas1:,}\n")
+               f"**1** | 34 B | {gas3:,}\n**3** | 1 602 B | {gas1:,}\n")
         .replace(",", " "))
     case("a no-leading-pipe table's swap is caught", rc, 1)
     rc, out = run_with_audit(
         real, ("> | schemeId | announcement | gas |\n> |---|---|---|\n"
-               f"> | **1** | 34 B | {gas3:,} |\n> | **3** | 1 122 B | {gas1:,} |\n")
+               f"> | **1** | 34 B | {gas3:,} |\n> | **3** | 1 602 B | {gas1:,} |\n")
         .replace(",", " "))
     case("a blockquoted table's swap is caught", rc, 1)
     rc, out = run_with_audit(
         real, ("> | schemeId | announcement | gas |\n> |---|---|---|\n"
-               f"> | **1** | 34 B | {gas1:,} |\n> | **3** | 1 122 B | {gas3:,} |\n")
+               f"> | **1** | 34 B | {gas1:,} |\n> | **3** | 1 602 B | {gas3:,} |\n")
         .replace(",", " "))
     case("and rightly assigned it passes in that spelling too", rc, 0)
     # GFM permits an ESCAPED pipe inside a cell; a parser counting raw pipes shifts

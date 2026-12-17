@@ -27,8 +27,8 @@ pub type Bytes32 = [u8; 32];
 /// Domain separator for the sender-entropy derivation. Not from the ERC -- see the module note.
 const DS_SENDER: &[u8] = b"pq-stealth/sender-seed/v1";
 
-/// KEM name for the deployed path. `kem_id` length-prefixes it. Not from the ERC.
-const KEM_NAME: &[u8] = b"ML-KEM-768";
+/// KEM name for the deterministic sender stream. `kem_id` length-prefixes it.
+const KEM_NAME: &[u8] = b"ML-KEM-1024";
 
 /// View-tag width in bytes. §1.
 pub const VIEW_TAG_BYTES: usize = 1;
@@ -461,7 +461,7 @@ fn announce_seed(
     out
 }
 
-/// `kem_id` for a bare KEM: `u64be(|name|) || name`. 18 bytes for `"ML-KEM-768"`. Not from
+/// `kem_id` for a bare KEM: `u64be(|name|) || name`. 19 bytes for `"ML-KEM-1024"`. Not from
 /// the ERC.
 fn kem_id(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + name.len());
@@ -511,7 +511,7 @@ mod tests {
                 0,
                 SeedFixture::ANNOUNCE_SEED_BYTES
             )),
-            "988f67aacf3885bee30f27d88cf55fb4ee7107ceda821ae7b435c0d06193300f",
+            "819b8d8e4d55f217ee2e0d5beed93c4edc02585f9a9dbf9f6ccdb124852b3a7e",
             "fixture stream, index 0"
         );
         assert_eq!(
@@ -521,28 +521,28 @@ mod tests {
                 1,
                 SeedFixture::ANNOUNCE_SEED_BYTES
             )),
-            "3fc29d89d42ee447d9688e062d4315bfa1beac99ab28ea9773cfb4276f7bdd10",
+            "959d7c6a3476895c38894a79e53e881defd70d65f230e85dac42eb104ca41d73",
             "fixture stream, index 1"
         );
         assert_eq!(
             hexlify(&seed(3, "schemeId 3 (direct KEM, hybrid)", 0, 64)),
             concat!(
-                "69749ba9431b43fb3b501df75a572033fe667334d99507e15bdd410da704a832",
-                "19c89823544fb1e7f7896471dde6ba00dd508f8dfe22d79be7559b95d05c6a61"
+                "50d5d408686fe5b2497d5bca6f1494dfbfc903871cc536120d8161f74561ece1",
+                "df9f2624d8b6b0978a81c37fc9521cfceaadbafd41f4de0cfc69ef5d4517ae48"
             ),
             "schemeId 3 draws 64 bytes: ephemeral_seed(32) || encap_seed(32)"
         );
     }
 
-    /// `kem_id` is `u64be(|name|) || name` (18 bytes for `"ML-KEM-768"`).
+    /// `kem_id` is `u64be(|name|) || name` (19 bytes for `"ML-KEM-1024"`).
     #[test]
-    fn kem_id_is_length_prefixed_and_18_bytes() {
+    fn kem_id_is_length_prefixed_and_19_bytes() {
         let id = kem_id(KEM_NAME);
-        assert_eq!(id.len(), 18);
-        assert_eq!(hexlify(&id), "000000000000000a4d4c2d4b454d2d373638");
+        assert_eq!(id.len(), 19);
+        assert_eq!(hexlify(&id), "000000000000000b4d4c2d4b454d2d31303234");
         assert_eq!(
             &id[..8],
-            &10u64.to_be_bytes(),
+            &11u64.to_be_bytes(),
             "the prefix is u64be, not a single byte"
         );
     }
@@ -587,7 +587,7 @@ mod tests {
         assert_ne!(first, second, "two draws must not give one seed");
         assert_eq!(
             hexlify(&first),
-            "988f67aacf3885bee30f27d88cf55fb4ee7107ceda821ae7b435c0d06193300f",
+            "819b8d8e4d55f217ee2e0d5beed93c4edc02585f9a9dbf9f6ccdb124852b3a7e",
             "the first draw is index 0, matching announce_seed_golden"
         );
     }

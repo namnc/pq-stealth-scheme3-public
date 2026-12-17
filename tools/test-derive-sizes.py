@@ -58,11 +58,11 @@ def main() -> int:
     case("the tool passes as committed", rc, 0)
     case("and says what it does not cover", "does NOT sweep the documents" in out, True)
     case("it prints the KEM lengths as arithmetic, not as results",
-         "384*3 + 32" in out and "32*(10*3 + 4)" in out, True)
+         "384*4 + 32" in out and "32*(11*4 + 5)" in out, True)
 
     print("\na quoted payload that disagrees with its construction")
-    rc, out = run(('"schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_122)',
-                   '"schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_121)'))
+    rc, out = run(('"schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_602)',
+                   '"schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_601)'))
     case("a wrong payload exits 1", rc, 1)
     case("and names the row", "schemeId 3 announcement" in out, True)
     # The ANNOUNCE_ERC loop and the SHAPES loop both compare a total against the same quoted
@@ -70,10 +70,10 @@ def main() -> int:
     # mutation deleting ANNOUNCE_ERC's `bad.append` SURVIVE this suite. Each loop's message
     # is asserted separately below, so each append is individually observable. A guard nothing
     # can distinguish from its neighbour is a guard nobody notices losing.
-    case("and it is the ANNOUNCE_ERC loop that says so", "derived 1122 != quoted 1121" in out,
+    case("and it is the ANNOUNCE_ERC loop that says so", "derived 1602 != quoted 1601" in out,
          True)
     case("and the SHAPES loop says so too, in its own words",
-         "totals 1122 != §3's 1121" in out, True)
+         "totals 1602 != §3's 1601" in out, True)
 
     print("\nthe view-tag width is load-bearing, and reaches EVERY payload")
     # The failure this case exists for actually happened: the width moved in one file and
@@ -82,15 +82,15 @@ def main() -> int:
     rc, out = run(("VIEW_TAG = 1  ", "VIEW_TAG = 8  "))
     case("widening the view tag exits 1", rc, 1)
     case("the ANNOUNCE_ERC loop names the new total",
-         "schemeId 3 announcement: derived 1129 != quoted 1122" in out, True)
+         "schemeId 3 announcement: derived 1609 != quoted 1602" in out, True)
     case("the SHAPES loop names the new field pair",
-         "shape (1121, 8) totals 1129 != §3's 1122" in out, True)
+         "shape (1601, 8) totals 1609 != §3's 1602" in out, True)
 
     print("\nthe shape table -- (ephemeralPubKey, metadata), not the total")
     rc, out = run(('    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT,  VIEW_TAG),',
                    '    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT,  VIEW_TAG + 1),'))
     case("a shape whose fields do not total the quoted payload exits 1", rc, 1)
-    case("and names the shape", "shape (1121, 2) totals 1123" in out, True)
+    case("and names the shape", "shape (1601, 2) totals 1603" in out, True)
 
     # Two rows sharing a shape is legal ONLY if declared; one appearing quietly is what this
     # catches. §3's recognition rule would go stale and nothing else would say so. One scheme
@@ -98,9 +98,9 @@ def main() -> int:
     ADD = ('    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
            '    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
            '    "a second scheme":            (SEC1_COMPRESSED + CT,  VIEW_TAG),\n')
-    QUOTE = ('    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_122),\n',
-             '    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_122),\n'
-             '    "a second scheme":            (SEC1_COMPRESSED + CT + VIEW_TAG,     1_122),\n')
+    QUOTE = ('    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_602),\n',
+             '    "schemeId 3 announcement":  (SEC1_COMPRESSED + CT + VIEW_TAG,     1_602),\n'
+             '    "a second scheme":            (SEC1_COMPRESSED + CT + VIEW_TAG,     1_602),\n')
     rc, out = run(QUOTE, ADD)
     case("an undeclared shape collision exits 1", rc, 1)
     case("and names both rows", "UNDECLARED shape collision" in out
@@ -117,34 +117,34 @@ def main() -> int:
     case("and says the two are not the same shape", "the same shape and they are" in out, True)
 
     print("\nthe meta-addresses and the registration ratios")
-    rc, out = run(('"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_250)',
-                   '"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_251)'))
+    rc, out = run(('"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634)',
+                   '"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_635)'))
     case("a wrong meta-address exits 1", rc, 1)
     case("and names it as a meta-address", "meta-address" in out, True)
 
-    rc, out = run(('"3": (1_250, "18.9")', '"3": (1_250, "18.8")'))
+    rc, out = run(('"3": (1_634, "24.8")', '"3": (1_634, "24.7")'))
     case("a wrong registration ratio exits 1", rc, 1)
     case("and names the schemeId and both ratios",
-         "18.9" in out and "18.8" in out, True)
+         "24.8" in out and "24.7" in out, True)
 
     # The figure this replaced -- "a few hundred gas" -- survived being re-pointed at a
     # payload five times smaller than the one it was calibrated for, because prose carries no
     # check. These cases are what make the replacement falsifiable rather than merely newer.
-    rc, out = run(('REGISTRATION_OVERSTATEMENT = {"1": 3, "3": 59}',
+    rc, out = run(('REGISTRATION_OVERSTATEMENT = {"1": 3, "3": 77}',
                    'REGISTRATION_OVERSTATEMENT = {"1": 3, "3": 300}'))
     case("a documented overstatement that is not the derived one exits 1", rc, 1)
-    case("and names both", "59" in out and "300" in out, True)
+    case("and names both", "77" in out and "300" in out, True)
 
     # The EIP-7623 side of it, which is where the 12 comes from. If the token prices stop
     # being load-bearing the figure is a constant wearing a derivation.
     rc, out = run(("EIP_7623_TOKENS_PER_ZERO_BYTE = 1", "EIP_7623_TOKENS_PER_ZERO_BYTE = 2"))
     case("a wrong zero-byte token price exits 1", rc, 1)
-    case("and the derived overstatement moves with it", "~  39 gas" in out, True)
+    case("and the derived overstatement moves with it", "~  51 gas" in out, True)
 
     # And the odds, which are the other input.
     rc, out = run(("ZERO_BYTE_ODDS = 256", "ZERO_BYTE_ODDS = 128"))
     case("wrong odds for a zero byte exit 1", rc, 1)
-    case("and the derived overstatement doubles", "~ 117 gas" in out, True)
+    case("and the derived overstatement doubles", "~ 153 gas" in out, True)
 
     print("\nthe delegation component count -- (len / 32)")
     # The guard compares whole 32-byte components. The superseded every-window scan,
@@ -156,25 +156,25 @@ def main() -> int:
     print("\nthe derivation side -- formulas, not copied constants")
     # The formula must agree with FIPS 203's stated length, and that cross-check is the only
     # thing distinguishing "derived" from "copied" here.
-    rc, out = run(("EK = 384 * MLKEM_768_K + 32", "EK = 384 * MLKEM_768_K + 33"))
+    rc, out = run(("EK = 384 * MLKEM_1024_K + 32", "EK = 384 * MLKEM_1024_K + 33"))
     case("a KEM key length disagreeing with FIPS 203 exits 1", rc, 1)
-    case("and names both lengths", "1185" in out and "1184" in out, True)
+    case("and names both lengths", "1569" in out and "1568" in out, True)
 
-    rc, out = run(("CT = 32 * (MLKEM_768_DU * MLKEM_768_K + MLKEM_768_DV)",
-                   "CT = 32 * (MLKEM_768_DU * MLKEM_768_K + MLKEM_768_DV) + 1"))
+    rc, out = run(("CT = 32 * (MLKEM_1024_DU * MLKEM_1024_K + MLKEM_1024_DV)",
+                   "CT = 32 * (MLKEM_1024_DU * MLKEM_1024_K + MLKEM_1024_DV) + 1"))
     case("a ciphertext length disagreeing with FIPS 203 exits 1", rc, 1)
-    case("and names both lengths", "1089" in out and "1088" in out, True)
+    case("and names both lengths", "1569" in out and "1568" in out, True)
 
     # FIPS 203's parameters must be load-bearing: change one and the lengths must move.
-    rc, out = run(("MLKEM_768_K = 3", "MLKEM_768_K = 2"))
+    rc, out = run(("MLKEM_1024_K = 4", "MLKEM_1024_K = 2"))
     case("changing FIPS 203's k exits 1", rc, 1)
     case("and the EK guard names both lengths",
-         "ek 800 != FIPS 203's 1184" in out, True)
+         "ek 800 != FIPS 203's 1568" in out, True)
 
-    rc, out = run(("MLKEM_768_DU = 10", "MLKEM_768_DU = 11"))
+    rc, out = run(("MLKEM_1024_DU = 11", "MLKEM_1024_DU = 10"))
     case("changing FIPS 203's du exits 1", rc, 1)
     case("and it moves the ciphertext, which every payload is built on",
-         "1088" in out, True)
+         "ct 1440 != FIPS 203's 1568" in out, True)
 
     print()
     if FAILED:

@@ -1,7 +1,7 @@
 //! ERC-5564's three methods for `schemeId` 3, as §2.8 defines them, over bytes.
 //!
-//! Each takes what ERC-5564's signature takes. `viewingKey` is the 96-byte tracking key and
-//! comes in whole on every call, so every call recomputes `viewing_pk_ec` and `ek` from it.
+//! `check_stealth_address` and `compute_stealth_key` derive `viewing_pk_ec` and `ek`
+//! from the 96-byte tracking key (`viewingKey`) for each payment.
 //! A wallet scanning many announcements should [`StealthScheme::bind`] once and
 //! [`StealthScheme::scan`] each: `bind` also makes §2.5's comparison with the registered
 //! meta-address, which these methods have no meta-address to make.
@@ -11,15 +11,15 @@
 //! `Ok(false)` in [`check_stealth_address`].
 
 use crate::{
-    Scanner, SchemeId3, SpendKey, match_from_secret, parse_ephemeral_pub_key, payment_secret,
-    spend_key_from, view_tag_of,
+    SchemeId3, SpendKey, decapsulate_payment, parse_ephemeral_pub_key, spend_key_from,
+    stealth_address_from_secret,
 };
 use pqsa_core::{Bytes32, Error, StealthScheme, VIEW_TAG_BYTES};
-use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem768};
+use pqsa_kem::{MlKem1024, MlKem1024DecapsulationKey};
+use zeroize::Zeroizing;
 
 /// `viewingKey` length: the tracking key `viewing_ec ‖ d ‖ z`. §2.1.
-pub const VIEWING_KEY_BYTES: usize = 32 + MlKem768::KEYGEN_SEED_BYTES;
+pub const VIEWING_KEY_BYTES: usize = 32 + MlKem1024::KEYGEN_SEED_BYTES;
 
 /// What `generateStealthAddress` returns: `(stealthAddress, ephemeralPubKey, viewTag)`.
 pub type GeneratedStealthAddress = ([u8; 20], Vec<u8>, [u8; VIEW_TAG_BYTES]);
@@ -36,8 +36,7 @@ pub fn generate_stealth_address(
 ) -> Result<GeneratedStealthAddress, Error> {
     let meta = SchemeId3::meta_from_bytes(stealth_meta_address).ok_or(Error::Malformed)?;
     let ann = SchemeId3::announce_random(&meta)?;
-    let (stealth_address, ephemeral_pub_key, _) = SchemeId3::announcement_to_bytes(&ann);
-    Ok((stealth_address, ephemeral_pub_key, ann.view_tag))
+    Ok((ann.stealth_address, ann.ephemeral_pub_key(), ann.view_tag))
 }
 
 /// `checkStealthAddress(stealthAddress, ephemeralPubKey, viewingKey, spendingPubKey)`: §2.5
@@ -55,15 +54,11 @@ pub fn check_stealth_address(
     viewing_key: &[u8],
     spending_pub_key: &[u8],
 ) -> Result<bool, Error> {
-    let scanner = scanner_from(viewing_key, pqsa_ec::decode_point(spending_pub_key)?)?;
-    let Some((epk, ct)) = parse_ephemeral_pub_key(ephemeral_pub_key) else {
+    let spending = pqsa_ec::decode_point(spending_pub_key)?;
+    let Some(ss) = payment_secret_from_bytes(viewing_key, ephemeral_pub_key)? else {
         return Ok(false);
     };
-    let Some(ss) = payment_secret(&scanner, &epk, ct) else {
-        return Ok(false);
-    };
-    // The derived tag stands in for the announced one, which ERC-5564 does not pass here.
-    Ok(match_from_secret(&ss, &scanner.spending, &view_tag_of(&ss), stealth_address).is_some())
+    Ok(stealth_address_from_secret(&ss, &spending) == Some(*stealth_address))
 }
 
 /// `computeStealthKey(stealthAddress, ephemeralPubKey, viewingKey, spendingKey)`: §2.6.
@@ -83,29 +78,34 @@ pub fn compute_stealth_key(
     spending_key: &[u8],
 ) -> Result<SpendKey, Error> {
     let spending_seed: &Bytes32 = spending_key.try_into().map_err(|_| Error::Malformed)?;
-    let scanner = scanner_from(viewing_key, pqsa_ec::public_point(spending_seed)?)?;
-    let (epk, ct) = parse_ephemeral_pub_key(ephemeral_pub_key).ok_or(Error::Malformed)?;
-    let shared_secret = payment_secret(&scanner, &epk, ct).ok_or(Error::Malformed)?;
+    pqsa_ec::validate_scalar(spending_seed)?;
+    let shared_secret =
+        payment_secret_from_bytes(viewing_key, ephemeral_pub_key)?.ok_or(Error::Malformed)?;
     spend_key_from(spending_seed, &shared_secret, stealth_address)
 }
 
-/// The scanner §2.8 describes: `viewing_pk_ec` and `ek` recomputed from `viewing_key`, and
-/// nothing to compare them with.
-fn scanner_from(viewing_key: &[u8], spending: CompressedPoint) -> Result<Scanner, Error> {
+/// A bad viewing key is an error even if the announcement would be skipped.
+fn payment_secret_from_bytes(
+    viewing_key: &[u8],
+    ephemeral_pub_key: &[u8],
+) -> Result<Option<Zeroizing<Bytes32>>, Error> {
     if viewing_key.len() != VIEWING_KEY_BYTES {
         return Err(Error::Malformed);
     }
     let (viewing_ec, kem_seed) = viewing_key.split_at(32);
     let viewing_ec_seed: &Bytes32 = viewing_ec.try_into().map_err(|_| Error::Malformed)?;
     let viewing_pk_ec = pqsa_ec::public_point(viewing_ec_seed)?;
-    let (ek, kem_seed) = MlKem768::keygen(kem_seed)?;
-    Ok(Scanner {
-        kem_seed,
-        viewing_ec_seed: (*viewing_ec_seed).into(),
-        ek,
-        viewing_pk_ec,
-        spending,
-    })
+    let Some((epk, ct)) = parse_ephemeral_pub_key(ephemeral_pub_key) else {
+        return Ok(None);
+    };
+    let dk = MlKem1024DecapsulationKey::from_seed(kem_seed)?;
+    Ok(decapsulate_payment(
+        viewing_ec_seed,
+        &viewing_pk_ec,
+        &dk,
+        &epk,
+        ct,
+    ))
 }
 
 #[cfg(test)]
@@ -260,7 +260,7 @@ mod tests {
     fn a_malformed_ephemeral_pub_key_is_false_not_an_error() {
         let r = ours();
         let (address, honest, _) = generate_stealth_address(&r.meta_bytes).unwrap();
-        let mut shapes: Vec<Vec<u8>> = [0, 33, 1120, 1122]
+        let mut shapes: Vec<Vec<u8>> = [0, 33, 1121, 1600, 1602]
             .iter()
             .map(|&len| {
                 let mut field = honest.clone();
@@ -344,9 +344,24 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_announcement_does_not_mask_an_invalid_key() {
+        let r = ours();
+        let mut bad_viewing = r.viewing_key.clone();
+        bad_viewing[..32].fill(0);
+        assert_eq!(
+            check_stealth_address(&[0; 20], &[], &bad_viewing, &r.spending_pub_key),
+            Err(Error::NoValidScalar)
+        );
+        assert_eq!(
+            compute_stealth_key(&[0; 20], &[], &r.viewing_key, &[0; 32]).unwrap_err(),
+            Error::NoValidScalar
+        );
+    }
+
+    #[test]
     fn generate_rejects_what_decoding_rejects() {
         let r = ours();
-        for len in [0, 1249, 1251] {
+        for len in [0, 1250, 1633, 1635] {
             let mut bad = r.meta_bytes.clone();
             bad.resize(len, 0);
             assert_eq!(

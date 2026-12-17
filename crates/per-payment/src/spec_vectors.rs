@@ -13,14 +13,13 @@ use std::sync::OnceLock;
 
 const SECTION_1: &str = include_str!("../../../vectors/section-1.json");
 const SECTION_2: &str = include_str!("../../../vectors/section-2.json");
-const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-768-acvp.json");
 
 // V1-06 is withdrawn: §1 no longer retries with a counter.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
 const SECTION_2_CASES: &[&str] = &[
     "V3-01", "V3-02", "V3-02a", "V3-03", "V3-04", "V3-05", "V3-06", "V3-06a", "V3-06b", "V3-07",
     "V3-08", "V3-08a", "V3-09", "V3-10", "V3-11", "V3-12", "V3-13", "V3-14", "V3-15", "V3-16",
-    "V3-17", "V3-18", "V3-19",
+    "V3-17", "V3-18", "V3-19", "V3-20",
 ];
 
 fn parse(raw: &str) -> Value {
@@ -37,35 +36,44 @@ fn section_2() -> &'static Value {
     DOC.get_or_init(|| parse(SECTION_2))
 }
 
-fn acvp() -> &'static Value {
-    static DOC: OnceLock<Value> = OnceLock::new();
-    DOC.get_or_init(|| parse(ACVP))
+fn acvp_cases(operation: &str) -> impl Iterator<Item = &'static Value> {
+    static KEYGEN: OnceLock<Value> = OnceLock::new();
+    static ENCAP_DECAP: OnceLock<Value> = OnceLock::new();
+    let doc = if operation == "keyGen" {
+        KEYGEN.get_or_init(|| parse(include_str!("../../kem/tests/acvp/keyGen.json")))
+    } else {
+        ENCAP_DECAP.get_or_init(|| parse(include_str!("../../kem/tests/acvp/encapDecap.json")))
+    };
+    obj(doc, "testGroups")
+        .as_array()
+        .expect("ACVP testGroups")
+        .iter()
+        .filter(move |g| {
+            g["parameterSet"] == "ML-KEM-1024"
+                && (operation == "keyGen" || g["function"] == operation)
+        })
+        .flat_map(|group| obj(group, "tests").as_array().expect("ACVP tests"))
 }
 
 fn acvp_case(section: &str, tc_id: u64) -> &'static Value {
-    obj(acvp(), section)
-        .as_array()
-        .unwrap_or_else(|| panic!("ACVP {section} is an array"))
-        .iter()
+    acvp_cases(section)
         .find(|case| u64_field(case, "tcId") == tc_id)
         .unwrap_or_else(|| panic!("no ACVP {section} case has tcId {tc_id}"))
 }
 
-/// `ek` out of an ACVP decapsulation case's 2 400-byte expanded `dk`: FIPS 203 puts it at
-/// `dk[1152..2336]`, followed by `H(ek)`.
+/// `ek` out of an ACVP decapsulation case's 3 168-byte expanded `dk`: FIPS 203 puts it at
+/// `dk[1536..3104]`, followed by `H(ek)`.
 fn acvp_ek_of_expanded_dk(case: &Value) -> Vec<u8> {
     let dk = hx(case, "dk");
-    assert_eq!(dk.len(), 2400, "expanded dk");
-    let ek = &dk[1152..2336];
-    assert_eq!(Sha3_256::digest(ek).as_slice(), &dk[2336..2368], "H(ek)");
+    assert_eq!(dk.len(), 3168, "expanded dk");
+    let ek = &dk[1536..3104];
+    assert_eq!(ek, hx(case, "ek"));
+    assert_eq!(Sha3_256::digest(ek).as_slice(), &dk[3104..3136], "H(ek)");
     ek.to_vec()
 }
 
 fn acvp_keygen_for_dz(dz: &[u8]) -> &'static Value {
-    obj(acvp(), "keygen")
-        .as_array()
-        .expect("ACVP keygen is an array")
-        .iter()
+    acvp_cases("keyGen")
         .find(|case| {
             let mut got = hx(case, "d");
             got.extend_from_slice(&hx(case, "z"));
@@ -336,7 +344,7 @@ fn v3_03_compact_viewing_rejected() {
     let mut meta = hx(given, "spending_pk");
     meta.extend_from_slice(&hx(given, "viewing_pk_ec_compact_0x05"));
     meta.extend_from_slice(&v3_09_meta_bytes()[66..]);
-    assert_eq!(meta.len(), 1250);
+    assert_eq!(meta.len(), 1634);
     assert_eq!(meta, hx(given, "meta_address"));
     assert!(
         SchemeId3::meta_from_bytes(&hx(given, "meta_address")).is_none(),
@@ -401,7 +409,9 @@ fn v3_06_ikm_order() {
     let (ek, m) = (hx(parts, "ek"), hx(given, "m"));
     assert_eq!(ek, hx(nist, "ek"));
     assert_eq!(m, hx(nist, "m"));
-    let (ct, ss_pq) = MlKem768::encapsulate(&ek, &m).expect("NIST's ek");
+    let (ct, ss_pq) = MlKem1024::encapsulate(&ek, &m).expect("NIST's ek");
+    assert_eq!(ct, hx(nist, "c"));
+    assert_eq!(ss_pq.as_slice(), hx(nist, "k"));
     assert_eq!(ct, hx(parts, "ct"));
     assert_eq!(*ss_pq, b32(parts, "ss_pq"));
 }
@@ -415,10 +425,7 @@ fn v3_06a_ct_bound() {
     let expect = obj(v, "expect");
     assert_eq!(hx(given, "ct_a"), hx(parts, "ct"));
     let ct_b = hx(given, "ct_b");
-    let nist = obj(acvp(), "encapsulation")
-        .as_array()
-        .expect("ACVP encapsulation is an array")
-        .iter()
+    let nist = acvp_cases("encapsulation")
         .find(|case| hx(case, "c") == ct_b)
         .expect("ct_b is an ACVP ciphertext");
     assert!(
@@ -677,9 +684,9 @@ fn v3_11_meta_length() {
     let v = row(section_2(), "V3-11");
     let given = obj(v, "given");
     let lengths = u64_array(given, "lengths");
-    assert_eq!(lengths, [1249, 1250, 1251]);
+    assert_eq!(lengths, [1633, 1634, 1635]);
     let meta = v3_09_meta_bytes();
-    assert_eq!(meta.len(), 1250);
+    assert_eq!(meta.len(), 1634);
     let candidates = obj(given, "meta_addresses");
     for length in lengths {
         let length = usize::try_from(length).unwrap();
@@ -821,7 +828,7 @@ fn v3_15_announcement_shape() {
     let given = obj(v, "given");
     let epk_lengths = u64_array(given, "ephemeralPubKey_lengths");
     let metadata_lengths = u64_array(given, "metadata_lengths");
-    assert_eq!(epk_lengths, [33, 1120, 1121, 1122]);
+    assert_eq!(epk_lengths, [33, 1600, 1601, 1602]);
     assert_eq!(metadata_lengths, [0, 1, 57]);
     let honest_epk = hx(obj(row(sec, "V3-08"), "expect"), "ephemeralPubKey");
     let honest_md = hx(obj(row(sec, "V3-08"), "expect"), "metadata");
@@ -1043,7 +1050,7 @@ fn v3_18_a_non_point_epk_is_a_skip() {
 
 /// FIPS 203 `ByteDecode_12`: the first coefficient of `ek`'s vector part that is not below `q`.
 fn first_coefficient_at_least_q(ek: &[u8], q: u16) -> Option<(usize, u16)> {
-    ek[..1152]
+    ek[..1536]
         .chunks_exact(3)
         .flat_map(|b| {
             let (b0, b1, b2) = (u16::from(b[0]), u16::from(b[1]), u16::from(b[2]));
@@ -1060,7 +1067,7 @@ fn v3_19_an_ek_failing_the_key_check_is_an_error() {
     let expect = obj(v, "expect");
     let check = |key: &str| {
         acvp_case(
-            "encapsulation_key_check",
+            "encapsulationKeyCheck",
             u64_field(given, &format!("acvp_encapsulationKeyCheck_tcId_{key}")),
         )
     };
@@ -1097,4 +1104,68 @@ fn v3_19_an_ek_failing_the_key_check_is_an_error() {
         Err(Error::Kem)
     );
     erc5564::generate_stealth_address(&good_bytes).expect("a valid ek encapsulates");
+}
+
+#[test]
+fn v3_20_payments_from_seed() {
+    let v = row(section_2(), "V3-20");
+    let seeds = obj(v, "given").as_object().expect("seeds by tcId");
+    let expect = obj(v, "expect");
+    assert_eq!(seeds.len(), 5);
+    assert_eq!(
+        expect.as_object().expect("payments by tcId").len(),
+        seeds.len()
+    );
+    for (id, given) in seeds {
+        check_payment_from_seed(given, obj(expect, id));
+    }
+}
+
+fn check_payment_from_seed(given: &Value, expect: &Value) {
+    let wire = obj(expect, "announcement");
+    let (meta, master, tracking) = SchemeId3::keygen(&hx(given, "keygen_seed")).unwrap();
+    let registered = SchemeId3::meta_to_bytes(&meta);
+    assert_eq!(registered, hx(expect, "meta_address"));
+    let viewing_key = hx(expect, "tracking");
+    let spending_key = b32(expect, "master");
+    assert_eq!(
+        tracking.viewing_ec_seed.as_ref().unwrap().as_slice(),
+        &viewing_key[..32]
+    );
+    assert_eq!(tracking.kem_seed.as_slice(), &viewing_key[32..]);
+    assert_eq!(*master.spending_seed, spending_key);
+
+    let recipient = SchemeId3::meta_from_bytes(&registered).unwrap();
+    let sent = SchemeId3::announce(&recipient, &hx(given, "announce_seed")).unwrap();
+    let (addr, ephemeral, metadata) = SchemeId3::announcement_to_bytes(&sent);
+    assert_eq!(addr, address(wire, "stealthAddress"));
+    assert_eq!(ephemeral, hx(wire, "ephemeralPubKey"));
+    assert_eq!(metadata, hx(wire, "metadata"));
+
+    let ann = SchemeId3::announcement_from_bytes(&addr, &ephemeral, &metadata).unwrap();
+    let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, ann.ct()).unwrap();
+    assert_eq!(*ss_pq, b32(expect, "ss_pq"));
+    let scanner = SchemeId3::bind(&tracking, &recipient).unwrap();
+    let found = SchemeId3::scan(&scanner, &ann).expect("the payment matches");
+    assert_eq!(SchemeId3::match_address(&found), addr);
+    assert_eq!(*found.shared_secret, b32(expect, "ss"));
+    let key = SchemeId3::spend_key(&master, &found).unwrap();
+    assert_eq!(key.expose_secret(), &b32(expect, "stealth_sk"));
+    let pk = pqsa_ec::public_point(key.expose_secret()).unwrap();
+    assert_eq!(pqsa_ec::address_of(&pk), addr);
+
+    let check = |a| {
+        erc5564::check_stealth_address(a, &ephemeral, &viewing_key, recipient.spending.as_bytes())
+    };
+    let compute = |a| erc5564::compute_stealth_key(a, &ephemeral, &viewing_key, &spending_key);
+    assert_eq!(check(&addr), Ok(true));
+    assert_eq!(compute(&addr).unwrap().expose_secret(), key.expose_secret());
+
+    // Only the announced address changes. The original view tag still matches.
+    let mut wrong = addr;
+    wrong[19] ^= 1;
+    let other = SchemeId3::announcement_from_bytes(&wrong, &ephemeral, &metadata).unwrap();
+    assert!(SchemeId3::scan(&scanner, &other).is_none());
+    assert_eq!(check(&wrong), Ok(false));
+    assert_eq!(compute(&wrong).unwrap_err(), Error::MasterKeyMismatch);
 }

@@ -1,0 +1,75 @@
+name: ML-KEM-1024 ACVP
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the pinned NIST files
+        working-directory: crates/kem/tests/acvp
+        run: sha256sum --check SHA256SUMS
+      - name: Test the pinned NIST revision
+        run: cargo test -p pqsa-kem --locked
+      - name: Check for new NIST vectors
+        id: upstream
+        working-directory: crates/kem/tests/acvp
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          def inventory(data):
+              doc = json.loads(data)
+              return {
+                  (group.get("function", doc["mode"]), group.get("keyFormat"), case["tcId"]): case
+                  for group in doc["testGroups"]
+                  if group["parameterSet"] == "ML-KEM-1024"
+                  for case in group["tests"]
+              }
+
+          # Resolve the branch once so all files come from the same revision.
+          repo = "usnistgov/ACVP-Server"
+          with urlopen(f"https://api.github.com/repos/{repo}/commits/master", timeout=30) as response:
+              revision = json.load(response)["sha"]
+          if not re.fullmatch("[0-9a-f]{40}", revision):
+              raise ValueError("Invalid NIST commit ID")
+
+          base = f"https://raw.githubusercontent.com/{repo}/{revision}/gen-val/json-files"
+          pinned = Path("SHA256SUMS").read_text().splitlines()[0].removeprefix("# ")
+          changes = []
+          for mode, suffix in (("keyGen", ""), ("encapDecap", ""), ("encapDecap", "-tr1")):
+              path = Path(f"{mode}{suffix}.json")
+              old = path.read_bytes()
+              url = f"{base}/ML-KEM-{mode}-FIPS203{suffix}/internalProjection.json"
+              with urlopen(url, timeout=30) as response:
+                  new = response.read()
+              before, after = inventory(old), inventory(new)
+              if before != after:
+                  added = len(after.keys() - before.keys())
+                  removed = len(before.keys() - after.keys())
+                  changed = sum(before[k] != after[k] for k in before.keys() & after.keys())
+                  changes.append(f"- {path}: {added} added, {removed} removed, {changed} changed in place")
+                  path.write_bytes(new)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"[Pinned]({pinned}) · [Upstream](https://github.com/{repo}/tree/{revision})\n", file=summary)
+              print("\n".join(changes) or "All ML-KEM-1024 cases match.", file=summary)
+          if changes:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("changed=true", file=output)
+      - name: Test ML-KEM-1024 against updated NIST vectors
+        if: steps.upstream.outputs.changed == 'true'
+        run: cargo test -p pqsa-kem --locked
