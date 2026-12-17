@@ -2,17 +2,27 @@ name: ML-KEM-1024 ACVP
 
 on:
   schedule:
-    - cron: '17 2 * * *'
+    - cron: '0 11 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   vectors:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.upstream.outputs.changed }}
+      fingerprint: ${{ steps.upstream.outputs.fingerprint }}
+      report: ${{ steps.upstream.outputs.report }}
+      test_result: ${{ steps.updated.outcome }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
       - name: Verify the pinned NIST files
@@ -20,25 +30,51 @@ jobs:
         run: sha256sum --check SHA256SUMS
       - name: Test the pinned NIST revision
         run: cargo test -p pqsa-kem --locked
-      - name: Check for new NIST vectors
+      - name: Check NIST vectors and sources
         id: upstream
         working-directory: crates/kem/tests/acvp
         shell: python
         run: |
+          import hashlib
           import json
           import os
           import re
           from pathlib import Path
+          from urllib.error import HTTPError
           from urllib.request import urlopen
+          from uuid import uuid4
 
           def inventory(data):
               doc = json.loads(data)
-              return {
-                  (group.get("function", doc["mode"]), group.get("keyFormat"), case["tcId"]): case
-                  for group in doc["testGroups"]
-                  if group["parameterSet"] == "ML-KEM-1024"
-                  for case in group["tests"]
-              }
+              rows = {}
+              for group in doc["testGroups"]:
+                  if group["parameterSet"] != "ML-KEM-1024":
+                      continue
+                  for case in group["tests"]:
+                      key = json.dumps((doc["revision"], group.get("function", doc["mode"]),
+                                        group.get("keyFormat"), group.get("testType"), case["tcId"]))
+                      if key in rows:
+                          raise ValueError(f"Duplicate ML-KEM-1024 case {key}")
+                      rows[key] = case
+              return rows
+
+          def watched_paths(revision):
+              url = f"https://api.github.com/repos/{repo}/git/trees/{revision}?recursive=1"
+              with urlopen(url, timeout=30) as response:
+                  tree = json.load(response)
+              if tree["truncated"]:
+                  raise ValueError("NIST source tree is truncated; cannot compare all ML-KEM paths")
+              paths = {}
+              for entry in tree["tree"]:
+                  path = entry["path"]
+                  if (entry["type"] == "blob" and path.startswith("gen-val/src/")
+                          and "mlkem" in path.lower().replace("-", "").replace("_", "")):
+                      paths[path] = entry["sha"]
+                  elif (entry["type"] == "tree" and path.startswith("gen-val/json-files/ML-KEM-")
+                        and path.count("/") == 2):
+                      # Detect new vector revisions without hashing other parameter sets.
+                      paths[path] = "directory"
+              return paths
 
           # Resolve the branch once so all files come from the same revision.
           repo = "usnistgov/ACVP-Server"
@@ -49,14 +85,31 @@ jobs:
 
           base = f"https://raw.githubusercontent.com/{repo}/{revision}/gen-val/json-files"
           pinned = Path("SHA256SUMS").read_text().splitlines()[0].removeprefix("# ")
+          pinned_revision = pinned.split("/tree/")[1].split("/")[0]
+          if not re.fullmatch("[0-9a-f]{40}", pinned_revision):
+              raise ValueError("Invalid pinned NIST commit ID")
           changes = []
+          inventories = {}
           for mode, suffix in (("keyGen", ""), ("encapDecap", ""), ("encapDecap", "-tr1")):
               path = Path(f"{mode}{suffix}.json")
               old = path.read_bytes()
+              before = inventory(old)
+              if not before:
+                  raise ValueError(f"No pinned ML-KEM-1024 cases in {path}")
               url = f"{base}/ML-KEM-{mode}-FIPS203{suffix}/internalProjection.json"
-              with urlopen(url, timeout=30) as response:
-                  new = response.read()
-              before, after = inventory(old), inventory(new)
+              try:
+                  with urlopen(url, timeout=30) as response:
+                      new = response.read()
+              except HTTPError as error:
+                  if error.code != 404:
+                      raise
+                  changes.append(f"- {path}: unavailable at the upstream revision (HTTP 404)")
+                  inventories[path.name] = None
+                  # Remove only the runner copy so tests cannot pass against the old file.
+                  path.unlink()
+                  continue
+              after = inventory(new)
+              inventories[path.name] = after
               if before != after:
                   added = len(after.keys() - before.keys())
                   removed = len(before.keys() - after.keys())
@@ -64,12 +117,108 @@ jobs:
                   changes.append(f"- {path}: {added} added, {removed} removed, {changed} changed in place")
                   path.write_bytes(new)
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print(f"[Pinned]({pinned}) · [Upstream](https://github.com/{repo}/tree/{revision})\n", file=summary)
-              print("\n".join(changes) or "All ML-KEM-1024 cases match.", file=summary)
+          vectors_changed = bool(changes)
+          before_sources, after_sources = watched_paths(pinned_revision), watched_paths(revision)
+          if not before_sources:
+              raise ValueError("No ML-KEM source paths at the pinned NIST revision")
+          source_changes = sorted(path for path in before_sources.keys() | after_sources.keys()
+                                  if before_sources.get(path) != after_sources.get(path))
+          if source_changes:
+              changes.append(f"\nML-KEM source and test paths changed: {len(source_changes)}")
+              changes.extend(f"- `{path}`" for path in source_changes[:30])
+              if len(source_changes) > 30:
+                  changes.append("See the comparison for the remaining paths.")
+
+          report = (f"[Pinned]({pinned}) · [Upstream](https://github.com/{repo}/tree/{revision})\n\n"
+                    + ("\n".join(changes) or "All monitored ML-KEM data and sources match.")
+                    + f"\n\n[Compare revisions](https://github.com/{repo}/compare/{pinned_revision}...{revision})")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(report + "\n")
           if changes:
+              state = {"pinned": pinned_revision, "vectors": inventories, "sources": after_sources}
+              fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+              delimiter = uuid4().hex
               with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                   print("changed=true", file=output)
+                  print(f"vectors_changed={str(vectors_changed).lower()}", file=output)
+                  print(f"fingerprint={fingerprint}", file=output)
+                  print(f"report<<{delimiter}\n{report}\n{delimiter}", file=output)
       - name: Test ML-KEM-1024 against updated NIST vectors
-        if: steps.upstream.outputs.changed == 'true'
+        id: updated
+        if: steps.upstream.outputs.vectors_changed == 'true'
         run: cargo test -p pqsa-kem --locked
+
+  report:
+    needs: vectors
+    if: ${{ always() && !cancelled() && needs.vectors.outputs.changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report NIST changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIST_REPORT: ${{ needs.vectors.outputs.report }}
+          NIST_FINGERPRINT: ${{ needs.vectors.outputs.fingerprint }}
+          NIST_TEST_RESULT: ${{ needs.vectors.outputs.test_result }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from urllib.request import Request, urlopen
+
+          base = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/issues"
+
+          def api(method, suffix="", payload=None):
+              request = Request(base + suffix, method=method,
+                                data=json.dumps(payload).encode() if payload is not None else None,
+                                headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                                         "Accept": "application/vnd.github+json",
+                                         "Content-Type": "application/json"})
+              with urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          fingerprint = os.environ["NIST_FINGERPRINT"]
+          if not re.fullmatch("[0-9a-f]{64}", fingerprint):
+              raise ValueError("Invalid NIST report fingerprint")
+          marker = "<!-- nist-mlkem1024-monitor -->"
+          state = f"<!-- nist-mlkem1024-state:{fingerprint} -->"
+          existing = None
+          page = 1
+          already_reported = False
+          while True:
+              issues = api("GET", f"?state=all&per_page=100&page={page}")
+              for issue in issues:
+                  body = issue.get("body") or ""
+                  if ("pull_request" in issue or issue["user"]["login"] != "github-actions[bot]"
+                          or marker not in body):
+                      continue
+                  if state in body:
+                      already_reported = True
+                  if issue["state"] == "open" and existing is None:
+                      existing = issue
+              if len(issues) < 100:
+                  break
+              page += 1
+
+          if already_reported:
+              print("These NIST changes have already been reported.")
+          else:
+              result = os.environ["NIST_TEST_RESULT"]
+              run = (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+                     f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+              report = (os.environ["NIST_REPORT"] + f"\n\nUpdated-vector test result: {result}."
+                        + "\nSource changes require review; NIST code was not executed."
+                        + f"\n\n[Workflow run]({run})")
+              body = f"{marker}\n{state}\n\n{report}"
+              if existing is None:
+                  issue = api("POST", payload={"title": "Review NIST ML-KEM-1024 updates", "body": body})
+              else:
+                  # Keep prior states so a closed or reverted update is not reported again.
+                  history = re.findall(r"<!-- nist-mlkem1024-state:[0-9a-f]{64} -->", existing["body"])
+                  body += "\n\n" + "\n".join(history)
+                  suffix = f"/{existing['number']}"
+                  issue = api("PATCH", suffix, {"body": body})
+                  api("POST", suffix + "/comments", {"body": report})
+              print(issue["html_url"])
