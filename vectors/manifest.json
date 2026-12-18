@@ -1,18 +1,9 @@
 {
   "_what": "sha256 per emitted file. the conformance runner verifies these where a tree carries one, and `gen_vectors.py --check` re-derives every rebuildable row from the specification either way -- fixture/manifest CONSISTENCY, not adversarial integrity: this manifest lives in the same tree as the fixtures, so an editor who changes a fixture can rehash it here in the same commit. What it catches is the accidental or incomplete edit. Protection against deliberate oracle replacement comes from provenance -- the committed generator, the blinded re-derivation, the NIST-oracled rows.",
   "tier1_source": {
-    "ML-KEM-keyGen-FIPS203": {
-      "url": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json",
-      "sha256_of_upstream_file": "d7a62a2c3476957f56dd8d24f9004ea6776ccfe995ffe71a65bb9506dc9c7b1b",
-      "bytes": 558841,
-      "fetched": "2026-08-21"
-    },
-    "ML-KEM-encapDecap-FIPS203": {
-      "url": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
-      "sha256_of_upstream_file": "a556952ce869bb89c3a3196a701dad89647c193a34c86eafb61a9d710d5b810f",
-      "bytes": 1465634,
-      "fetched": "2026-08-21"
-    }
+    "crates/kem/tests/acvp/keyGen.json": "1708c2d54d17a53577cd56694c002ef7a6687baaf05d567a077fee770a56d713",
+    "crates/kem/tests/acvp/encapDecap.json": "42d4cf0816c9998fd43259ffd28773944be096a94dff2140346fa3f6de75f055",
+    "crates/kem/tests/acvp/encapDecap-tr1.json": "d27b2713e9080430de259dc7dead23cdbec7debf392f09c0d032d444fe94c87f"
   },
   "files": {
     "section-1.json": {
@@ -22,9 +13,9 @@
       "rows_withdrawn_or_reserved": 1
     },
     "section-2.json": {
-      "sha256": "7f73be77a3ac54b0da36712db03876e6fc52a051fe5f1417658c8a0571c10d60",
-      "rows_in_plan": 23,
-      "rows_present": 23
+      "sha256": "8ab550da6749dc71b40414e078e6e4bf816acc275f6f320d40c45847cd1cf6bf",
+      "rows_in_plan": 24,
+      "rows_present": 24
     }
   }
 }
