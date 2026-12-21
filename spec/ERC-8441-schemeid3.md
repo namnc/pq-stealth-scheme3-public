@@ -2,7 +2,7 @@
 eip: 8441
 title: Hybrid post-quantum stealth address scheme
 description: ERC-5564 schemeId 3, announcing with ML-KEM-1024 combined with secp256k1 ECDH while spending stays on secp256k1
-author: namnc (@namnc), Pierre (@dmpierre), kassandra.eth (@kassandraoftroy), hynd
+author: namnc (@namnc), Pierre (@dmpierre), kassandra.eth (@kassandraoftroy), hynd (@0xakk0r0kamui)
 discussions-to: https://ethereum-magicians.org/t/erc-8441-hybrid-post-quantum-stealth-address-scheme/29923
 status: Draft
 type: Standards Track
@@ -13,14 +13,14 @@ requires: 5564, 6538
 
 ## Abstract
 
-[ERC-5564](https://eips.ethereum.org/EIPS/eip-5564) defines stealth addresses and a `schemeId` namespace, and specifies `schemeId` 1, on secp256k1.
+[ERC-5564](./eip-5564.md) defines stealth addresses and a `schemeId` namespace, and specifies `schemeId` 1, on secp256k1.
 This ERC specifies `schemeId` 3. Its payment secret combines a Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM) encapsulation, at parameter set ML-KEM-1024, with a secp256k1 Elliptic-Curve Diffie-Hellman (ECDH) secret.
 As long as ML-KEM-1024 holds, an adversary who later gains access to a quantum computer still cannot tell from the public announcement log who was the receiver.
 
 The scheme protects the announcement layer only. Spending stays vulnerable to a quantum attacker.
 Each stealth address is still an ordinary externally owned account (EOA) controlled by a secp256k1 key,
 and a quantum adversary can break those keys as it can break any EOA's.
-It uses the deployed ERC-5564 announcer and [ERC-6538](https://eips.ethereum.org/EIPS/eip-6538) registry as is,
+It uses the deployed ERC-5564 announcer and [ERC-6538](./eip-6538.md) registry as is,
 with no protocol change and no new contract.
 
 | | schemeId 3 |
@@ -316,7 +316,7 @@ the point arithmetic and the address hash for 255 of 256 foreign announcements.
 For well-formed inputs, decapsulation returns a 32-byte value even for an unintended ciphertext,
 so a scanner MUST NOT treat that output alone as a match.
 For honestly generated keys and ciphertexts,
-[FIPS 203, Section 3.2, Table 1](https://doi.org/10.6028/NIST.FIPS.203)
+FIPS 203, Section 3.2, Table 1,
 estimates ML-KEM-1024's shared-secret mismatch probability at `2^(-174.8)`.
 
 The view tag is a function of `ss`,
@@ -434,9 +434,16 @@ and one ECDH on each side.
 
 ### Why ML-KEM-1024
 
-Public announcements can be recorded and analysed long after a payment.
-We use ML-KEM-1024, the category 5 parameter set in FIPS 203, to protect the KEM shared secret.
-Each announcement carries a 1568-byte ciphertext.
+Announcements are public and permanent.
+An adversary can record all of them now
+and attack them whenever better cryptanalysis or a CRQC appears,
+so the KEM has to hold for as long as anyone cares who was paid.
+ML-KEM-1024 is the category 5 parameter set of FIPS 203.
+It keeps the largest margin of the three against improvements in lattice cryptanalysis,
+such as recent estimates that use ML-KEM's ring structure to save a few bits.
+It is also the parameter set that the Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) requires.
+Against ML-KEM-768 it adds 480 bytes to each announcement and 384 bytes to the meta-address,
+which costs about 28% more gas per announcement and per registration (Cost).
 Spending still relies on secp256k1.
 
 ### Why these hash functions
@@ -508,7 +515,7 @@ The `schemeId` 1 rows use constructed payloads of the same lengths with no zero 
 | schemeId | `ephemeralPubKey` + `metadata` | calldata | gas | pricing rule | vs classical |
 |---|---|---|---|---|---|
 | 1 (classical) | 34 B | 292 B | 28313 | standard | 1.00x |
-| 3 | 1602 B | 1860 B | 88440 | [EIP-7623](https://eips.ethereum.org/EIPS/eip-7623) floor | 3.12x |
+| 3 | 1602 B | 1860 B | 88440 | [EIP-7623](./eip-7623.md) floor | 3.12x |
 | 3, with token metadata | 1658 B | 1892 B | 89660 | EIP-7623 floor | 3.17x |
 
 The `schemeId` 3 receipt equals the EIP-7623 calldata floor exactly: 21000 plus 10 per calldata token.
@@ -569,14 +576,15 @@ and, where a mistake is likely, the wrong output it distinguishes.
 
 | file | rows | what it pins |
 |---|---|---|
-| [`vectors/section-1.json`](../vectors/section-1.json) | 6 | Section 1: the offset, its range check, byte order and the view tag |
-| [`vectors/section-2.json`](../vectors/section-2.json) | 24 | Section 2: keys and seeds, the meta-address and its encapsulation key check, the combiner and its bindings, the stealth key pair and its address, the wire mapping, and what counts as a skip |
+| [`vectors/section-1.json`](../assets/eip-8441/vectors/section-1.json) | 6 | Section 1: the offset, its range check, byte order and the view tag |
+| [`vectors/section-2.json`](../assets/eip-8441/vectors/section-2.json) | 24 | Section 2: keys and seeds, the meta-address and its encapsulation key check, the combiner and its bindings, the stealth key pair and its address, the wire mapping, and what counts as a skip |
 
 The `V3-` prefix identifies `schemeId` 3 vectors.
 `V1-06` was withdrawn when counter-based offset retries were removed; the remaining vector identifiers are retained.
 
 ML-KEM-1024 values come from NIST's Automated Cryptographic Validation Protocol (ACVP) test data for FIPS 203,
-pinned in [the ACVP source manifest](../crates/kem/tests/acvp/SHA256SUMS).
+from revision `c719d09ba78c58c8a2083f0967c23fafb2e088bc` of NIST's ACVP-Server repository,
+and each row that uses one names its ACVP test case.
 Every other value follows from this document.
 
 V3-20 follows each payment from the recipient's seed to the one-time spending key.
