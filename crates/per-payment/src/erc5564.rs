@@ -11,8 +11,8 @@
 //! `Ok(false)` in [`check_stealth_address`].
 
 use crate::{
-    SchemeId3, SpendKey, decapsulate_payment, parse_ephemeral_pub_key, spend_key_from,
-    stealth_address_from_secret,
+    MlKem1024Suite, SchemeId3, SpendKey, decapsulate_payment, parse_ephemeral_pub_key,
+    spend_key_from, stealth_address_from_secret,
 };
 use pqsa_core::{Bytes32, Error, StealthScheme, VIEW_TAG_BYTES};
 use pqsa_kem::{MlKem1024, MlKem1024DecapsulationKey};
@@ -95,14 +95,15 @@ fn payment_secret_from_bytes(
     let (viewing_ec, kem_seed) = viewing_key.split_at(32);
     let viewing_ec_seed: &Bytes32 = viewing_ec.try_into().map_err(|_| Error::Malformed)?;
     let viewing_pk_ec = pqsa_ec::public_point(viewing_ec_seed)?;
-    let Some((epk, ct)) = parse_ephemeral_pub_key(ephemeral_pub_key) else {
+    let Some((epk, ct)) = parse_ephemeral_pub_key::<MlKem1024Suite>(ephemeral_pub_key) else {
         return Ok(None);
     };
     let dk = MlKem1024DecapsulationKey::from_seed(kem_seed)?;
-    Ok(decapsulate_payment(
+    Ok(decapsulate_payment::<MlKem1024Suite>(
         viewing_ec_seed,
         &viewing_pk_ec,
         &dk,
+        dk.encapsulation_key(),
         &epk,
         ct,
     ))
