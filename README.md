@@ -19,18 +19,18 @@ against 66) and is paid once per `schemeId`. Against that classical baseline,
 Scheme 3 is **3.12x in gas** (88 440 against 28 313) and is paid every time.
 
 See further on [ethresearch](https://ethresear.ch/t/pq-anonymity-for-stealth-address-protocol/26094).
-This branch experiments with ML-KEM-1024 under `schemeId` 3.
-Its [specification](spec/ERC-8441-schemeid3.md) and wire format differ from the
-[public ERC-8441 draft](https://eips.ethereum.org/EIPS/eip-8441) discussed on
+`schemeId` 3 uses ML-KEM-1024. The [specification](spec/ERC-8441-schemeid3.md) is the text of
+[ERC-8441](https://eips.ethereum.org/EIPS/eip-8441); the published draft still specifies ML-KEM-768
+until this version reaches ethereum/ERCs. It is discussed on
 [Ethereum Magicians](https://ethereum-magicians.org/t/erc-8441-hybrid-post-quantum-stealth-address-scheme/29923).
-Senders and scanners must use the same version. This branch rejects ML-KEM-768
-meta-addresses and skips their announcements.
+The two parameter sets do not interoperate: this tree rejects ML-KEM-768 meta-addresses and skips
+their announcements.
 
 ## What is here
 
 | path | what it is |
 |---|---|
-| `spec/ERC-8441-schemeid3.md` | Scheme 3 specification for this branch |
+| `spec/ERC-8441-schemeid3.md` | the specification, a copy of `ERCS/erc-8441.md` in ethereum/ERCs, where its links to the vectors resolve |
 | `crates/core` | the `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024 over `ml-kem`, checked against NIST's ACVP cases |
@@ -140,9 +140,9 @@ It is one way to meet the spec's Section 2.1, not part of the standard.
 
 [CLI](https://github.com/0xakk0r0kamui/pq-stealth-scheme3-demo-cli)
 
-The TypeScript plugin and the demo predate the current wire layout. They put `ct` in `metadata`,
-so their announcements do not interoperate with this tree's until they move `ct` into
-`ephemeralPubKey`.
+The plugins and the demo predate the move to ML-KEM-1024, and the TypeScript plugin and the demo
+also put `ct` in `metadata`. Their announcements do not interoperate with this tree's until they
+use ML-KEM-1024 and carry `ct` in `ephemeralPubKey`.
 
 ## Licence
 
